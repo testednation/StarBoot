@@ -1,0 +1,5 @@
+﻿clover/
+*.res
+*.obj
+*.exe
+!StarBoot-v1.6.1.exe
