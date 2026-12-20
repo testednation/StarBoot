@@ -17,3 +17,18 @@ See the [Releases page](https://gitlab.com/ibay770/starboot/-/releases) (tag `v1
 ## Build
 
 On Windows with MinGW-w64 `g++` (w64devkit at `C:\tools\w64devkit` per the script), run `build.bat`; it reads the version from `app.manifest` and produces `StarBoot-v<version>.exe`.
+
+<!-- latest-release:start -->
+## Latest release: StarBoot v1.0.0
+
+Released 2026-12-16. [Release notes](https://gitlab.com/ibay770/starboot/-/releases/v1.0.0)
+
+Downloads:
+- [starboot-v1.0.0-setup-x86.exe (Inno Setup installer, x86)](https://gitlab.com/api/v4/projects/90159036/packages/generic/starboot/1.0.0/starboot-v1.0.0-setup-x86.exe)
+- [starboot-v1.0.0-setup-x64.exe (Inno Setup installer, x64)](https://gitlab.com/api/v4/projects/90159036/packages/generic/starboot/1.0.0/starboot-v1.0.0-setup-x64.exe)
+- [starboot-v1.0.0-portable-x86.zip (Portable ZIP, 32-bit x86)](https://gitlab.com/api/v4/projects/90159036/packages/generic/starboot/1.0.0/starboot-v1.0.0-portable-x86.zip)
+- [starboot-x86.exe (32-bit x86)](https://gitlab.com/api/v4/projects/90159036/packages/generic/starboot/1.0.0/starboot-x86.exe)
+- [starboot-v1.0.0-portable.zip (Portable ZIP)](https://gitlab.com/api/v4/projects/90159036/packages/generic/starboot/1.0.0/starboot-v1.0.0-portable.zip)
+- [starboot.exe (64-bit x64)](https://gitlab.com/api/v4/projects/90159036/packages/generic/starboot/1.0.0/starboot.exe)
+
+<!-- latest-release:end -->
