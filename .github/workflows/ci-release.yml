@@ -107,20 +107,22 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          NOTES="## StarBoot ${TAG} — Bulletproof Resilience Edition
+          cat <<EOF > /tmp/release-notes.md
+          ## StarBoot ${TAG} — Bulletproof Resilience Edition
 
-### Highlights
-- **Non-Blocking Async Engine**: Job-Object worker threads with live log streaming, DISM/SFC progress bar, explicit Cancel, and non-hanging stdin for \`bootrec /rebuildbcd\`.
-- **WinRE / Offline-Target Unified Recovery Bar**: All tabs target a verified offline Windows installation + auto-mounted/auto-unmounted FAT32 ESP (never accidentally targeting WinPE \`X:\\Windows\`).
-- **Locale-Independent BCD Hive Reader (\`RegLoadAppKeyW\`)**: Reads offline BCD stores directly via binary element IDs with zero OS-language dependence.
-- **SHA-256 Write-Ahead Rollback Journal**: Atomic pre-edit backups with tamper detection and 1-click verified rollback on startup.
-- **BitLocker, Secure Boot & SMART Pre-Flight Guards**: 1-reboot BitLocker suspension, Secure Boot warnings, ESP free-space check, and SMART disk failure prediction before running repairs.
-- **Deep Offline 0x7B & BSOD Diagnostics**: Boot-start storage driver auto-repair (\`Start=0\`), storage filter audit, missing Intel VMD/NVMe PCI scanner + INF injection, pending Windows Update rollback, offline SFC, RegBack/VSS hive restore, reversible third-party driver quarantine (\`WinVerifyTrust\`), and native zero-WinDbg \`MDMP\`/\`PAGEDU64\` crash dump parser.
-- **4Kn + GPT CRC32 Mirror Repair & UEFI NVRAM Snapshot**: Validates Primary <-> Backup GPT headers/tables and backs up/restores UEFI \`BootOrder\` / \`Boot####\`.
-- **Resilient Long-Path File Rescue & Upgraded DISM Imaging**: Async \`\\\\?\\\` copy engine with junction safety, Bad-Sector Rescue retry mode, SHA-256 verification, VSS Shadow Copy picker, multi-index WIM/ESD apply, FAT32 WIM split, ESD<->WIM convert, and 1-click WinRE injection.
-- **Zero External DLL Dependencies**: Verified x64 & x86 single-EXE binaries audited for stock Windows system DLLs only."
+          ### Highlights
+          - **Non-Blocking Async Engine**: Job-Object worker threads with live log streaming, DISM/SFC progress bar, explicit Cancel, and non-hanging stdin for \`bootrec /rebuildbcd\`.
+          - **WinRE / Offline-Target Unified Recovery Bar**: All tabs target a verified offline Windows installation + auto-mounted/auto-unmounted FAT32 ESP (never accidentally targeting WinPE \`X:\\Windows\`).
+          - **Locale-Independent BCD Hive Reader (\`RegLoadAppKeyW\`)**: Reads offline BCD stores directly via binary element IDs with zero OS-language dependence.
+          - **SHA-256 Write-Ahead Rollback Journal**: Atomic pre-edit backups with tamper detection and 1-click verified rollback on startup.
+          - **BitLocker, Secure Boot & SMART Pre-Flight Guards**: 1-reboot BitLocker suspension, Secure Boot warnings, ESP free-space check, and SMART disk failure prediction before running repairs.
+          - **Deep Offline 0x7B & BSOD Diagnostics**: Boot-start storage driver auto-repair (\`Start=0\`), storage filter audit, missing Intel VMD/NVMe PCI scanner + INF injection, pending Windows Update rollback, offline SFC, RegBack/VSS hive restore, reversible third-party driver quarantine (\`WinVerifyTrust\`), and native zero-WinDbg \`MDMP\`/\`PAGEDU64\` crash dump parser.
+          - **4Kn + GPT CRC32 Mirror Repair & UEFI NVRAM Snapshot**: Validates Primary <-> Backup GPT headers/tables and backs up/restores UEFI \`BootOrder\` / \`Boot####\`.
+          - **Resilient Long-Path File Rescue & Upgraded DISM Imaging**: Async \`\\\\?\\\` copy engine with junction safety, Bad-Sector Rescue retry mode, SHA-256 verification, VSS Shadow Copy picker, multi-index WIM/ESD apply, FAT32 WIM split, ESD<->WIM convert, and 1-click WinRE injection.
+          - **Zero External DLL Dependencies**: Verified x64 & x86 single-EXE binaries audited for stock Windows system DLLs only.
+          EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
           else
-            gh release create "$TAG" release-assets/* --title "StarBoot ${TAG}" --notes "$NOTES"
+            gh release create "$TAG" release-assets/* --title "StarBoot ${TAG}" --notes-file /tmp/release-notes.md
           fi
