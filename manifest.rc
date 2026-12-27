@@ -1,1 +1,32 @@
+#include <winver.h>
+#include "Version.h"
+
 1 24 "app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION STARBOOT_VERSION_MAJOR,STARBOOT_VERSION_MINOR,STARBOOT_VERSION_PATCH,STARBOOT_VERSION_BUILD
+ PRODUCTVERSION STARBOOT_VERSION_MAJOR,STARBOOT_VERSION_MINOR,STARBOOT_VERSION_PATCH,STARBOOT_VERSION_BUILD
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "StarWare"
+            VALUE "FileDescription",  "StarBoot Resilient Boot, Imaging & Recovery Toolkit"
+            VALUE "FileVersion",      STARBOOT_VERSION_QUAD
+            VALUE "InternalName",     "StarBoot"
+            VALUE "OriginalFilename", "StarBoot.exe"
+            VALUE "ProductName",      "StarBoot"
+            VALUE "ProductVersion",   STARBOOT_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

@@ -1,34 +1,57 @@
-# StarBoot
+# StarBoot v2.0.0
 
-A GUI boot-image toolkit, file manager and boot fixer for Windows, in pure Win32 C++ (MinGW-w64 build, no CRT UI dependencies). A prebuilt `StarBoot-v1.6.1.exe` and a screenshot (`starboot_shot.png`) are included in the repository.
+A **bulletproof, zero-dependency** Win32 C++17 GUI boot-image toolkit, WinRE/WinPE recovery suite, offline 0x7B & BSOD analyzer, safe BCD/UEFI/GPT editor, and long-path file rescue utility for Windows (x64 & x86).
 
-## Features
+![StarBoot v2.0.0 Resilient Boot & Recovery Toolkit](screenshots/starboot.png)
 
-From the source and `tasks/plan.md`:
+## What's New in v2.0.0 ("Bulletproof Resilience Edition")
 
-- DISM imaging, BCD repair and bootrec actions
-- Recovery workflow for a selected Windows installation (including in WinRE/WinPE): disk/volume inspection, read-only assessment for INACCESSIBLE_BOOT_DEVICE (0x7B), and repairs tied to the findings
-- Advanced boot, guided recovery and file-manager components (`AdvancedBoot.inc`, `GuidedRecovery.inc`, `FileManager.inc`) for browsing volumes and copying files to a recovery drive
+- **Non-Blocking Async Engine**: Job-Object worker threads (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) with live log streaming, DISM/SFC percentage progress bar, explicit **Cancel**, UTF-8/UTF-16/OEM auto-decoding, and non-hanging stdin for `bootrec /rebuildbcd`.
+- **Unified WinRE / Offline-Target Recovery Bar**: All tabs share a verified Target OS + auto-mounted/auto-unmounted FAT32 ESP (never accidentally runs `bcdboot X:\Windows` in WinRE).
+- **Locale-Independent BCD Hive Reader (`RegLoadAppKeyW`)**: Reads offline BCD stores directly via binary element IDs — works identically on English, German, French, Spanish, Japanese, and other localized Windows/WinRE builds.
+- **SHA-256 Write-Ahead Rollback Journal**: Atomic `.tmp` + flush + rename pre-change backups with SHA-256 tamper verification and automatic detection of interrupted transactions on startup.
+- **BitLocker, Secure Boot & SMART Pre-Flight Guards**: Detects `-FVE-FS-` BitLocker volumes, offers **1-Boot BitLocker Protector Suspend**, checks UEFI Secure Boot state before `testsigning`/`nointegritychecks`, audits ESP free space (<15 MB warning), and queries disk SMART health before heavy repairs.
+- **Deep Offline 0x7B & BSOD Diagnostics (`Diagnostics & BSOD` tab)**:
+  - Inspects offline `SYSTEM` hive for disabled boot-start storage drivers (`storahci`, `stornvme`, `iaStorV`, `iaStorVD`, `vmd`, `pciide`) with **1-Click Enable Start=0** + rollback journal.
+  - Audits DiskDrive/Volume/SCSI `UpperFilters`/`LowerFilters`, scans missing PCI storage/Intel VMD controllers (`SetupAPI`), injects storage INFs (`drvload` + `dism /Add-Driver`), reverts stuck `WinSxS\pending.xml` Windows Updates, runs offline SFC, and restores corrupt `SYSTEM` hives from `RegBack` or Volume Shadow Copies.
+  - **Reversible Offline Driver Quarantine**: Verifies driver signatures (`WinVerifyTrust`), blocks boot-critical storage/core drivers from accidental disabling, and journals original `Start` types for instant Restore from WinRE.
+  - **Zero-Dependency Offline BSOD Crash Dump Parser**: Parses `MDMP` minidumps and `PAGEDU64`/`PAGEDUMP` kernel dumps directly in pure C++ (no WinDbg or internet required) with a 30+ Stop-Code advisor and faulting module resolution.
+- **4Kn + GPT CRC32 Mirror Repair & UEFI NVRAM Snapshot**: Validates Primary ↔ Backup GPT headers and partition entry tables (both 512B and 4096B 4Kn sectors), repairs damaged GPT mirrors with backup, snapshots/restores UEFI `BootOrder` & `Boot####` NVRAM variables, and supports one-shot `bootsequence` failsafe test boots.
+- **Resilient Long-Path File Rescue & Upgraded DISM Imaging**:
+  - Async `\\?\` extended-length file copy engine with explicit junction/symlink safety, **Bad-Sector Rescue** retry mode for dying drives, optional **SHA-256 verification**, and a Volume / ESP / **Volume Shadow Copy (VSS)** quick-picker.
+  - Multi-index WIM/ESD picker, `/CheckIntegrity /Verify` toggle, pre-flight free-space check, FAT32 3800 MB WIM splitting, ESD ↔ WIM conversion, and **1-Click Inject StarBoot into WinRE (`winre.wim`)**.
+- **Zero External DLL Dependencies**: Statically linked MinGW-w64 x64 & x86 single-EXE binaries verified via automated PE import table audits (only stock Windows system DLLs — runs cleanly inside bare WinPE/WinRE).
 
 ## Download
 
-See the [Releases page](https://gitlab.com/ibay770/starboot/-/releases) (tag `v1.0.0`), or run the included `StarBoot-v1.6.1.exe`.
+Get the latest compiled x64 & x86 binaries, portable ZIPs, Inno Setup installers, and `SHA256SUMS.txt` on the **[GitHub Releases page](https://github.com/testednation/StarBoot/releases/tag/v2.0.0)**:
 
-## Build
+- `StarBoot-v2.0.0-x64.exe` (Standalone 64-bit EXE, zero dependencies)
+- `StarBoot-v2.0.0-x86.exe` (Standalone 32-bit EXE, zero dependencies)
+- `StarBoot-v2.0.0-portable-x64.zip` / `StarBoot-v2.0.0-portable-x86.zip`
+- `StarBoot-v2.0.0-setup-x64.exe` / `StarBoot-v2.0.0-setup-x86.exe` (Inno Setup installers)
+- `SHA256SUMS.txt`
 
-On Windows with MinGW-w64 `g++` (w64devkit at `C:\tools\w64devkit` per the script), run `build.bat`; it reads the version from `app.manifest` and produces `StarBoot-v<version>.exe`.
+## Build & Verify
 
-<!-- latest-release:start -->
-## Latest release: StarBoot v1.0.0
+### Linux / WSL Cross-Compilation (x64 + x86 + Unit Tests + PE Audit)
+```bash
+sudo apt-get install -y g++-mingw-w64-x86-64 g++-mingw-w64-i686 zip
+bash scripts/build-all.sh
+```
 
-Released 2026-12-16. [Release notes](https://gitlab.com/ibay770/starboot/-/releases/v1.0.0)
+### Windows Native Build (MinGW-w64 / w64devkit)
+```cmd
+build.bat
+```
 
-Downloads:
-- [starboot-v1.0.0-setup-x86.exe (Inno Setup installer, x86)](https://gitlab.com/api/v4/projects/90159036/packages/generic/starboot/1.0.0/starboot-v1.0.0-setup-x86.exe)
-- [starboot-v1.0.0-setup-x64.exe (Inno Setup installer, x64)](https://gitlab.com/api/v4/projects/90159036/packages/generic/starboot/1.0.0/starboot-v1.0.0-setup-x64.exe)
-- [starboot-v1.0.0-portable-x86.zip (Portable ZIP, 32-bit x86)](https://gitlab.com/api/v4/projects/90159036/packages/generic/starboot/1.0.0/starboot-v1.0.0-portable-x86.zip)
-- [starboot-x86.exe (32-bit x86)](https://gitlab.com/api/v4/projects/90159036/packages/generic/starboot/1.0.0/starboot-x86.exe)
-- [starboot-v1.0.0-portable.zip (Portable ZIP)](https://gitlab.com/api/v4/projects/90159036/packages/generic/starboot/1.0.0/starboot-v1.0.0-portable.zip)
-- [starboot.exe (64-bit x64)](https://gitlab.com/api/v4/projects/90159036/packages/generic/starboot/1.0.0/starboot.exe)
-
-<!-- latest-release:end -->
+## Architecture
+- [`StarBoot.cpp`](StarBoot.cpp) — Win32 Fluent GUI, global Recovery Target bar, Boot Fixer, progress/cancel bar, and `--shot`/`--self-test` hooks
+- [`CoreUtils.hpp`](CoreUtils.hpp) — Cross-platform pure C++17 SHA-256, CRC32, MBR/GPT 4Kn mirror repair, MDMP/PAGEDU64 BSOD parser, Stop-Code DB, locale-independent BCD decoder, BitLocker detector, and SHA-256 write-ahead journal
+- [`AsyncRunner.inc`](AsyncRunner.inc) — Non-blocking Job-Object process execution, live progress parsing, cancellation, and SEH crash logger
+- [`SystemProbe.inc`](SystemProbe.inc) — Disk/volume/SMART/BitLocker/Secure Boot/VSS discovery, temporary ESP auto-mount, VMD PCI scanner, `RegLoadAppKeyW` BCD hive reader, and persistent rollback journal
+- [`OfflineDiagnostics.inc`](OfflineDiagnostics.inc) — 0x7B offline `SYSTEM` hive diagnostics, storage Start=0 fix, INF injection, pending-update rollback, offline SFC, hive restore, reversible driver quarantine, and BSOD analyzer
+- [`AdvancedBoot.inc`](AdvancedBoot.inc) — Multi-store BCD editor, failsafe `bootsequence`, dry-run preview, UEFI NVRAM backup/restore, and GPT CRC32 mirror repair
+- [`FileManager.inc`](FileManager.inc) — Async `\\?\` file rescue engine with Bad-Sector Rescue, SHA-256 verification, and VSS/ESP volume picker
+- [`BootImages.inc`](BootImages.inc) — Async DISM multi-index apply/capture, FAT32 split, ESD↔WIM conversion, and WinRE injection
+- [`tests/test_core.cpp`](tests/test_core.cpp) — 46 native unit tests covering crypto, GPT 4Kn mirror repair, MDMP/PAGEDU64 crash dumps, localized BCD parsing, and journal tamper detection

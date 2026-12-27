@@ -1,5 +1,8 @@
-﻿clover/
+clover/
+build/
+dist/
 *.res
 *.obj
 *.exe
-!StarBoot-v1.6.1.exe
+*.zip
+*.bmp

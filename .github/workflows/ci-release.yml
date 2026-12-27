@@ -1,0 +1,126 @@
+name: Build, Audit & Release StarBoot
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-audit-linux:
+    name: Native Tests + MinGW-w64 x64/x86 Cross-Build & PE Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 x64/x86 toolchains
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-mingw-w64-x86-64 g++-mingw-w64-i686 zip
+
+      - name: Run unit tests, cross-compile x64/x86, audit PE imports & package
+        run: bash scripts/build-all.sh
+
+      - name: Upload cross-compiled artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: starboot-mingw-dist
+          path: dist/*
+
+  package-windows-installers:
+    name: Windows Inno Setup Installers (x64 & x86)
+    needs: build-and-audit-linux
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download cross-compiled zero-dep binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: starboot-mingw-dist
+          path: dist
+
+      - name: Run Windows smoke test (--self-test)
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Version.h -Pattern 'STARBOOT_VERSION_STR\s+"([^"]+)"').Matches[0].Groups[1].Value
+          & "dist\StarBoot-v$ver-x64.exe" --self-test
+          & "dist\StarBoot-v$ver-x86.exe" --self-test
+
+      - name: Build Inno Setup x64 & x86 installers
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Version.h -Pattern 'STARBOOT_VERSION_STR\s+"([^"]+)"').Matches[0].Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=$ver" "/DAppArch=x64" "/DSourceExe=..\dist\StarBoot-v$ver-x64.exe" installer\StarBootSetup.iss
+          & $iscc "/DAppVersion=$ver" "/DAppArch=x86" "/DSourceExe=..\dist\StarBoot-v$ver-x86.exe" installer\StarBootSetup.iss
+
+      - name: Regenerate combined SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Version.h -Pattern 'STARBOOT_VERSION_STR\s+"([^"]+)"').Matches[0].Groups[1].Value
+          Push-Location dist
+          $files = @(
+            "StarBoot-v$ver-x64.exe",
+            "StarBoot-v$ver-x86.exe",
+            "StarBoot-v$ver-portable-x64.zip",
+            "StarBoot-v$ver-portable-x86.zip",
+            "StarBoot-v$ver-setup-x64.exe",
+            "StarBoot-v$ver-setup-x86.exe"
+          )
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash -Algorithm SHA256 -Path $f).Hash.ToLower()
+            "$h  $f"
+          }
+          $lines | Set-Content -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+          Pop-Location
+
+      - name: Upload final release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: starboot-release-bundle
+          path: dist/*
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package-windows-installers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: starboot-release-bundle
+          path: release-assets
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          NOTES="## StarBoot ${TAG} — Bulletproof Resilience Edition
+
+### Highlights
+- **Non-Blocking Async Engine**: Job-Object worker threads with live log streaming, DISM/SFC progress bar, explicit Cancel, and non-hanging stdin for \`bootrec /rebuildbcd\`.
+- **WinRE / Offline-Target Unified Recovery Bar**: All tabs target a verified offline Windows installation + auto-mounted/auto-unmounted FAT32 ESP (never accidentally targeting WinPE \`X:\\Windows\`).
+- **Locale-Independent BCD Hive Reader (\`RegLoadAppKeyW\`)**: Reads offline BCD stores directly via binary element IDs with zero OS-language dependence.
+- **SHA-256 Write-Ahead Rollback Journal**: Atomic pre-edit backups with tamper detection and 1-click verified rollback on startup.
+- **BitLocker, Secure Boot & SMART Pre-Flight Guards**: 1-reboot BitLocker suspension, Secure Boot warnings, ESP free-space check, and SMART disk failure prediction before running repairs.
+- **Deep Offline 0x7B & BSOD Diagnostics**: Boot-start storage driver auto-repair (\`Start=0\`), storage filter audit, missing Intel VMD/NVMe PCI scanner + INF injection, pending Windows Update rollback, offline SFC, RegBack/VSS hive restore, reversible third-party driver quarantine (\`WinVerifyTrust\`), and native zero-WinDbg \`MDMP\`/\`PAGEDU64\` crash dump parser.
+- **4Kn + GPT CRC32 Mirror Repair & UEFI NVRAM Snapshot**: Validates Primary <-> Backup GPT headers/tables and backs up/restores UEFI \`BootOrder\` / \`Boot####\`.
+- **Resilient Long-Path File Rescue & Upgraded DISM Imaging**: Async \`\\\\?\\\` copy engine with junction safety, Bad-Sector Rescue retry mode, SHA-256 verification, VSS Shadow Copy picker, multi-index WIM/ESD apply, FAT32 WIM split, ESD<->WIM convert, and 1-click WinRE injection.
+- **Zero External DLL Dependencies**: Verified x64 & x86 single-EXE binaries audited for stock Windows system DLLs only."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* --title "StarBoot ${TAG}" --notes "$NOTES"
+          fi
