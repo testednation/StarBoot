@@ -25,6 +25,10 @@ enum {
     IDC_UB_ADD_WIM,
     IDC_UB_ADD_LEGACY,
     IDC_UB_CLONE_UNRES,
+    IDC_UB_DSE_PROBE,
+    IDC_UB_FIX_HVCI,
+    IDC_UB_F7_BOOT,
+    IDC_UB_SELFSIGN,
     IDC_UB_DISREGARD_CHK,
     IDC_UB_NOREC_CHK,
     IDC_UB_ONESHOT_CHK,
@@ -397,28 +401,256 @@ static void RegisterLegacyChainload(const std::wstring& fullSectorPath, bool isN
     }
 }
 
-// 1-Click Clone Unrestricted Windows Entry (Disregard Integrity & Driver Signature Checks)
+// ============================================================================
+// Windows 10 / 11 Integrity & Driver Signature Enforcement (DSE) Fixer Suite
+// ============================================================================
+static DWORD ReadRegDwordOrDefault(HKEY root, const wchar_t* subkey, const wchar_t* value, DWORD defVal) {
+    HKEY hk = nullptr;
+    DWORD out = defVal, cb = sizeof(out);
+    if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+        RegQueryValueExW(hk, value, nullptr, nullptr, reinterpret_cast<LPBYTE>(&out), &cb);
+        RegCloseKey(hk);
+    }
+    return out;
+}
+
+static starboot::Win1011DseState CollectWin1011DseState(HWND log) {
+    starboot::Win1011DseState st;
+    ScanSystemSnapshot();
+    st.secureBootOn = (g_sys.secureBoot == SecureBootState::Enabled);
+
+    // Inspect target SYSTEM hive (live HKLM\SYSTEM or offline RegLoadAppKeyW)
+    wchar_t curWin[MAX_PATH] = {};
+    GetWindowsDirectoryW(curWin, MAX_PATH);
+    const bool liveSelf = !IsWinPE_() && (g_selectedWindowsDir.empty() || _wcsicmp(curWin, g_selectedWindowsDir.c_str()) == 0);
+    HKEY hSys = nullptr;
+    std::wstring cs = L"CurrentControlSet";
+    if (liveSelf) {
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM", 0, KEY_READ, &hSys);
+    } else if (!g_selectedWindowsDir.empty()) {
+        hSys = OpenOfflineSystemHive(g_selectedWindowsDir, KEY_READ, cs, log);
+    }
+    if (hSys) {
+        const std::wstring hvciKey = cs + L"\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity";
+        const std::wstring dgKey   = cs + L"\\Control\\DeviceGuard";
+        const std::wstring ciKey   = cs + L"\\Control\\CI\\Config";
+        st.hvciEnabled     = (ReadRegDwordOrDefault(hSys, hvciKey.c_str(), L"Enabled", 0) != 0);
+        st.hvciUefiLocked  = (ReadRegDwordOrDefault(hSys, hvciKey.c_str(), L"Locked", 0) != 0);
+        st.vbsEnabled      = (ReadRegDwordOrDefault(hSys, dgKey.c_str(), L"EnableVirtualizationBasedSecurity", 0) != 0);
+        st.vulnBlocklistOn = (ReadRegDwordOrDefault(hSys, ciKey.c_str(), L"VulnerableDriverBlocklistEnable", 1) != 0);
+        RegCloseKey(hSys);
+    }
+
+    // Check active WDAC/CI .cip policy files on ESP
+    if (!g_selectedEspRoot.empty()) {
+        std::wstring esp = g_selectedEspRoot;
+        if (esp.compare(0, 10, L"\\\\?\\Volume") == 0 && IsAdmin_()) {
+            std::wstring m = EnsureEspMountedLetter(esp);
+            if (!m.empty()) esp = m;
+        }
+        WIN32_FIND_DATAW fd = {};
+        HANDLE fh = FindFirstFileW((esp + L"EFI\\Microsoft\\Boot\\CiPolicies\\Active\\*.cip").c_str(), &fd);
+        if (fh != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) ++st.activeCiPolicies;
+            } while (FindNextFileW(fh, &fd));
+            FindClose(fh);
+        }
+    }
+    return st;
+}
+
+static void ProbeWin1011DseBlockers() {
+    HWND log = UbCtl(IDC_UB_LOG);
+    Log(log, L"=== Windows 10/11 Integrity & Driver Signature Blocker Check ===");
+    const auto st = CollectWin1011DseState(log);
+    Log(log, L"  UEFI Secure Boot:           %s", st.secureBootOn ? L"ON (BLOCKS BCD flags!)" : L"OFF / Legacy BIOS (OK)");
+    Log(log, L"  HVCI (Memory Integrity):    %s%s", st.hvciEnabled ? L"ON (OVERRIDES BCD!)" : L"OFF (OK)",
+        st.hvciUefiLocked ? L" [UEFI LOCKED]" : L"");
+    Log(log, L"  VBS (Device Guard):         %s", st.vbsEnabled ? L"ON" : L"OFF (OK)");
+    Log(log, L"  Vulnerable Driver Blocklist:%s", st.vulnBlocklistOn ? L" ON (blocks older/unsigned .sys)" : L" OFF (OK)");
+    Log(log, L"  ESP Active WDAC Policies:   %d (.cip file(s))", st.activeCiPolicies);
+
+    const auto diag = starboot::EvaluateWin1011DseState(st);
+    for (const auto& b : diag.blockers) Log(log, L"%s", b.c_str());
+    for (const auto& f : diag.fixes)    Log(log, L"  -> %s", f.c_str());
+    SetStatus(diag.blockers.empty() ? L"No Win10/11 DSE blockers detected"
+                                    : L"Found Win10/11 DSE blockers — see log for 1-click fixes");
+}
+
+static void DisableHvciAndBlocklist() {
+    HWND log = UbCtl(IDC_UB_LOG);
+    if (!IsAdmin_()) { Log(log, L"Run StarBoot as Administrator to disable HVCI & Vulnerable Driver Blocklist."); return; }
+
+    wchar_t curWin[MAX_PATH] = {};
+    GetWindowsDirectoryW(curWin, MAX_PATH);
+    const bool liveSelf = !IsWinPE_() && (g_selectedWindowsDir.empty() || _wcsicmp(curWin, g_selectedWindowsDir.c_str()) == 0);
+    const std::wstring targetLabel = liveSelf ? L"Live Windows (HKLM\\SYSTEM)" : g_selectedWindowsDir;
+
+    if (!ConfirmBootAction(L"Disable Windows 10/11 HVCI (Memory Integrity), VBS, and Microsoft Vulnerable Driver Blocklist?\n\n"
+                           L"Target: " + targetLabel + L"\n\n"
+                           L"Changes (reversible via rollback journal):\n"
+                           L"  \x2022 HypervisorEnforcedCodeIntegrity\\Enabled = 0\n"
+                           L"  \x2022 DeviceGuard\\EnableVirtualizationBasedSecurity = 0\n"
+                           L"  \x2022 CI\\Config\\VulnerableDriverBlocklistEnable = 0\n\n"
+                           L"Reboot required for changes to take effect.")) return;
+
+    HKEY hSys = nullptr;
+    std::wstring cs = L"CurrentControlSet";
+    if (liveSelf) {
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM", 0, KEY_READ | KEY_WRITE, &hSys) != ERROR_SUCCESS) {
+            Log(log, L"Could not open HKLM\\SYSTEM for write.");
+            return;
+        }
+    } else {
+        hSys = OpenOfflineSystemHive(g_selectedWindowsDir, KEY_READ | KEY_WRITE, cs, log);
+        if (!hSys) return;
+    }
+
+    auto setDword = [&](const std::wstring& sub, const wchar_t* name, DWORD val, DWORD& origOut) -> bool {
+        HKEY hk = nullptr;
+        if (RegCreateKeyExW(hSys, sub.c_str(), 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &hk, nullptr) != ERROR_SUCCESS)
+            return false;
+        DWORD cb = sizeof(origOut);
+        origOut = 1;
+        RegQueryValueExW(hk, name, nullptr, nullptr, reinterpret_cast<LPBYTE>(&origOut), &cb);
+        LONG r = RegSetValueExW(hk, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&val), sizeof(val));
+        RegCloseKey(hk);
+        return r == ERROR_SUCCESS;
+    };
+
+    DWORD origHvci = 0, origVbs = 0, origBlk = 1;
+    bool ok1 = setDword(cs + L"\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity", L"Enabled", 0, origHvci);
+    bool ok2 = setDword(cs + L"\\Control\\DeviceGuard", L"EnableVirtualizationBasedSecurity", 0, origVbs);
+    bool ok3 = setDword(cs + L"\\Control\\CI\\Config", L"VulnerableDriverBlocklistEnable", 0, origBlk);
+    RegFlushKey(hSys);
+    RegCloseKey(hSys);
+
+    std::string extra = "hvci=" + std::to_string(origHvci) + ";vbs=" + std::to_string(origVbs) + ";blocklist=" + std::to_string(origBlk);
+    std::wstring jtx = BeginJournalTx("disable_hvci_blocklist", targetLabel, L"", extra);
+    if (ok1 || ok2 || ok3) {
+        UpdateJournalTxState(jtx, "COMMITTED");
+        Log(log, L"[OK] Disabled HVCI=%s, VBS=%s, VulnerableDriverBlocklist=%s (originals journaled). Reboot to apply.",
+            ok1 ? L"0" : L"err", ok2 ? L"0" : L"err", ok3 ? L"0" : L"err");
+        SetStatus(L"HVCI & Driver Blocklist disabled — reboot required");
+    } else {
+        Log(log, L"[ERROR] Could not update HVCI / CI registry keys.");
+    }
+}
+
+// Works EVEN WITH UEFI SECURE BOOT ON!
+// Schedules Windows Advanced Startup Settings on next reboot so user simply presses 7 / F7
+// ("Disable driver signature enforcement") without touching Secure Boot or UEFI settings.
+static void TriggerF7OneTimeDseBoot() {
+    HWND log = UbCtl(IDC_UB_LOG);
+    if (!IsAdmin_()) { Log(log, L"Run StarBoot as Administrator."); return; }
+    if (!ConfirmBootAction(L"Schedule Windows Startup Settings (F7 — Disable Driver Signature Enforcement) for next boot?\n\n"
+                           L"Why this works on Windows 10/11:\n"
+                           L"  \x2022 Works EVEN WHEN UEFI Secure Boot is ENABLED!\n"
+                           L"  \x2022 Sets: bcdedit /set {current} onetimeadvancedoptions on\n"
+                           L"  \x2022 On restart, press key [7] or [F7] for 'Disable driver signature enforcement'.\n\n"
+                           L"Set this flag now?")) return;
+    if (!RunBcd(log, L"/set {current} onetimeadvancedoptions on", L"F7 DSE")) {
+        // Fallback: shutdown /r /o launches WinRE Startup Settings directly
+        Log(log, L"onetimeadvancedoptions returned error — you can reboot into WinRE Advanced Startup via 'shutdown /r /o /t 0'.");
+    } else {
+        Log(log, L"[OK] Armed F7 Startup Settings for next boot! Press [7] or [F7] when the menu appears.");
+        SetStatus(L"F7 One-Time DSE Boot armed — restart and press 7 / F7");
+    }
+    if (MessageBoxW(g_hMain, L"Restart into the Windows Startup Settings menu now?\n\n(Save all open work first! Press [7] or [F7] at the menu.)",
+                    L"Restart to F7 DSE Menu", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES) {
+        wchar_t sysDir[MAX_PATH] = {};
+        if (GetSystemDirectoryW(sysDir, MAX_PATH)) {
+            std::wstring cmd = starboot::QuoteCommandArgW(std::wstring(sysDir) + L"\\shutdown.exe") + L" /r /t 0";
+            RunCapture(log, cmd.c_str(), L"REBOOT");
+        }
+    }
+}
+
+// Self-Sign any unsigned .sys / .cat driver using Windows built-in PowerShell (zero WDK needed!)
+// Installs a local StarBoot Test Code-Signing cert into LocalMachine\Root + TrustedPublisher
+// so Windows 10/11 loads the driver persistently under 'testsigning on' (Secure Boot OFF + HVCI OFF).
+static void SelfSignDriverForTestMode() {
+    HWND log = UbCtl(IDC_UB_LOG);
+    if (!IsAdmin_()) { Log(log, L"Run StarBoot as Administrator to create/trust a local test-signing cert and sign a driver."); return; }
+    wchar_t drvPath[1024] = {};
+    BrowseFile(g_hMain, L"Driver / Catalog / Binary (*.sys;*.cat;*.exe;*.dll)\0*.sys;*.cat;*.exe;*.dll\0All files (*.*)\0*.*\0",
+               drvPath, ARRAYSIZE(drvPath));
+    if (!drvPath[0] || !FileExistsW(drvPath)) return;
+
+    const std::wstring target = drvPath;
+    if (target.find_first_of(L"'\"\r\n") != std::wstring::npos) {
+        Log(log, L"Driver path contains unsupported quote characters.");
+        return;
+    }
+    if (!ConfirmBootAction(L"Self-sign this driver for persistent Windows 10/11 Test Mode loading?\n\n"
+                           L"File: " + target + L"\n\n"
+                           L"Why this fixes Windows 10/11:\n"
+                           L"  \x2022 Windows 10/11 x64 refuses completely unsigned .sys drivers even with testsigning=on.\n"
+                           L"  \x2022 StarBoot will create/reuse a local 'StarBoot Local Test Signing' cert,\n"
+                           L"    trust it in LocalMachine\\Root + TrustedPublisher, and sign the file.\n"
+                           L"  \x2022 A pre-signing backup copy (.orig) will be saved first.")) return;
+
+    const std::wstring bak = target + L".starboot.orig";
+    if (!FileExistsW(bak.c_str())) CopyFileW(target.c_str(), bak.c_str(), TRUE);
+
+    std::wstring ps =
+        L"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \""
+        L"$c = Get-ChildItem Cert:\\LocalMachine\\My | Where-Object { $_.Subject -eq 'CN=StarBoot Local Test Signing' } | Select-Object -First 1; "
+        L"if (-not $c) { "
+        L"  $c = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=StarBoot Local Test Signing' -CertStoreLocation Cert:\\LocalMachine\\My -NotAfter (Get-Date).AddYears(10); "
+        L"  $cer = Join-Path $env:TEMP 'StarBootTestCert.cer'; "
+        L"  Export-Certificate -Cert $c -FilePath $cer -Force | Out-Null; "
+        L"  Import-Certificate -FilePath $cer -CertStoreLocation Cert:\\LocalMachine\\Root | Out-Null; "
+        L"  Import-Certificate -FilePath $cer -CertStoreLocation Cert:\\LocalMachine\\TrustedPublisher | Out-Null; "
+        L"  Remove-Item $cer -ErrorAction SilentlyContinue; "
+        L"}; "
+        L"$r = Set-AuthenticodeSignature -FilePath '" + target + L"' -Certificate $c -HashAlgorithm SHA256; "
+        L"Write-Output ('Status: ' + $r.Status + ' | ' + $r.StatusMessage + ' | Thumbprint: ' + $c.Thumbprint)\"";
+
+    Log(log, L"Self-signing driver for persistent Win10/11 Test Mode: %s", target.c_str());
+    RunCommandAsync(log, ps, L"SELF-SIGN");
+}
+
+// 1-Click Clone Unrestricted Windows Entry (Upgraded for Windows 10/11!)
+// Sets hypervisorlaunchtype=off + debug=on (dbgsettings local) + testsigning=on + nointegritychecks=on
+// so Windows 10/11 ci.dll ACTUALLY honors nointegritychecks when Secure Boot is OFF!
 static void CloneUnrestrictedWindowsEntry() {
     HWND log = UbCtl(IDC_UB_LOG);
     if (!IsAdmin_()) { Log(log, L"Run StarBoot as Administrator to create an unrestricted boot entry."); return; }
 
-    std::wstring warn;
-    if (g_sys.secureBoot == SecureBootState::Enabled) {
-        warn = L"\n\n[POLICY NOTE] UEFI Secure Boot is currently ENABLED. Windows firmware policy usually blocks 'nointegritychecks' and 'testsigning' until Secure Boot is disabled in UEFI Setup.";
+    const auto st = CollectWin1011DseState(log);
+    if (st.secureBootOn) {
+        int choice = MessageBoxW(g_hMain,
+            L"UEFI Secure Boot is currently ENABLED!\n\n"
+            L"On Windows 10/11, Secure Boot blocks bcdedit from setting 'nointegritychecks', 'testsigning', and 'debug'\n"
+            L"(\"The value is protected by Secure Boot policy\").\n\n"
+            L"Choose how to proceed:\n"
+            L"  \x2022 YES = Arm 'F7 One-Time DSE Boot' (works RIGHT NOW with Secure Boot ON!)\n"
+            L"  \x2022 NO  = Restart into UEFI Setup so you can disable Secure Boot for persistent mode\n"
+            L"  \x2022 CANCEL = Do nothing",
+            L"Secure Boot Blocks BCD Integrity Flags", MB_YESNOCANCEL | MB_ICONWARNING);
+        if (choice == IDYES) TriggerF7OneTimeDseBoot();
+        else if (choice == IDNO) RestartIntoFirmware();
+        return;
     }
+
     const bool noRec = SendMessageW(UbCtl(IDC_UB_NOREC_CHK), BM_GETCHECK, 0, 0) == BST_CHECKED;
     const bool oneShot = SendMessageW(UbCtl(IDC_UB_ONESHOT_CHK), BM_GETCHECK, 0, 0) == BST_CHECKED;
 
     std::wstring preview =
-        L"Clone the current/default Windows boot entry into a separate unrestricted entry?\n\n"
-        L"Flags applied ONLY to the cloned entry (original Windows entry stays untouched):\n"
-        L"  \x2022 nointegritychecks on\n"
-        L"  \x2022 testsigning on\n"
-        L"  \x2022 loadoptions DISABLE_INTEGRITY_CHECKS\n"
-        L"  \x2022 bootstatuspolicy IgnoreAllFailures\n" +
+        L"Clone the current/default Windows boot entry into a Win10/11-compatible unrestricted entry?\n\n"
+        L"Why this actually works on Windows 10/11 (original stock entry stays untouched):\n"
+        L"  \x2022 hypervisorlaunchtype off  (stops HVCI/VBS from overriding BCD)\n"
+        L"  \x2022 debug on + dbgsettings local  (makes Win10/11 ci.dll honor nointegritychecks!)\n"
+        L"  \x2022 nointegritychecks on + testsigning on\n"
+        L"  \x2022 loadoptions DISABLE_INTEGRITY_CHECKS + bootstatuspolicy IgnoreAllFailures\n" +
         std::wstring(noRec ? L"  \x2022 recoveryenabled No (skip WinRE loop)\n" : L"") +
         std::wstring(oneShot ? L"  \x2022 bootsequence (1-shot failsafe watchdog)\n" : L"") +
-        L"\nHave your BitLocker recovery key ready or click 'BitLocker 1-Boot Suspend' first." + warn;
+        std::wstring((st.hvciEnabled || st.vulnBlocklistOn)
+            ? L"\n[TIP] HVCI or Vulnerable Driver Blocklist is still ON in registry — also click 'Disable HVCI & Blocklist'!"
+            : L"") +
+        L"\nHave your BitLocker recovery key ready or click 'BitLocker 1-Boot Suspend' first.";
     if (!ConfirmBootAction(preview)) return;
 
     std::wstring jtx;
@@ -426,10 +658,9 @@ static void CloneUnrestrictedWindowsEntry() {
 
     const std::wstring sourceId = IsWinPE_() ? L"{default}" : L"{current}";
     std::wstring copyOut;
-    if (!RunBcd(log, L"/copy " + sourceId + L" /d \"Windows (No Integrity / Sig Checks)\"", L"Unrestricted", &copyOut)) {
-        // Fallback to {default} if {current} unavailable
+    if (!RunBcd(log, L"/copy " + sourceId + L" /d \"Windows (Unrestricted / No Sig Check)\"", L"Unrestricted", &copyOut)) {
         if (sourceId != L"{default}" &&
-            !RunBcd(log, L"/copy {default} /d \"Windows (No Integrity / Sig Checks)\"", L"Unrestricted", &copyOut))
+            !RunBcd(log, L"/copy {default} /d \"Windows (Unrestricted / No Sig Check)\"", L"Unrestricted", &copyOut))
             return;
     }
     const std::wstring cloneId = starboot::ExtractFirstGuidW(copyOut);
@@ -438,9 +669,14 @@ static void CloneUnrestrictedWindowsEntry() {
         return;
     }
 
+    // Configure local kernel debugging transport so 'debug on' never stalls waiting on COM1!
+    RunBcd(log, L"/dbgsettings local", L"Unrestricted");
+
     starboot::UnrestrictedBootOptions opt;
+    opt.disableHypervisor = true;
     opt.noIntegrityChecks = true;
     opt.testSigning = true;
+    opt.enableKernelDebug = true;
     opt.disableIntegrityOpt = true;
     opt.ignoreAllFailures = true;
     opt.disableRecoveryLoop = noRec;
@@ -454,10 +690,11 @@ static void CloneUnrestrictedWindowsEntry() {
     }
     if (allOk) {
         UpdateJournalTxState(jtx, "COMMITTED");
-        Log(log, L"[OK] Created unrestricted boot entry %s! Select 'Windows (No Integrity / Sig Checks)' at boot.", cloneId.c_str());
-        SetStatus(L"Unrestricted boot entry created (original entry preserved)");
+        Log(log, L"[OK] Created Win10/11 Unrestricted Entry %s (hypervisorlaunchtype=off, debug=on, testsigning=on, nointegritychecks=on)!", cloneId.c_str());
+        Log(log, L"Tip: For unsigned .sys drivers without kernel debug, use 'Self-Sign Driver (.sys)' so Test Mode loads them cleanly.");
+        SetStatus(L"Win10/11 Unrestricted boot entry created");
     } else {
-        Log(log, L"[WARN] One or more flags were rejected by firmware policy (check Secure Boot). Entry GUID: %s", cloneId.c_str());
+        Log(log, L"[WARN] One or more flags were rejected by firmware policy. Click 'Check Win10/11 DSE Blockers' or 'F7 One-Time DSE Boot'.");
     }
 }
 
@@ -489,7 +726,6 @@ static void RegisterSelectedUniversalTarget(bool bootOnce) {
         RegisterLegacyChainload(t.fullPath, false, bootOnce);
         break;
     case UniversalTargetKind::WindowsOs: {
-        // Add Windows OS via bcdboot directly into active firmware/ESP!
         if (!IsAdmin_()) { Log(log, L"Run StarBoot as Administrator."); return; }
         std::wstring esp = (IsEFI() && !g_selectedEspRoot.empty()) ? EnsureEspMountedLetter(g_selectedEspRoot, log) : L"";
         std::wstring cmd = L"bcdboot.exe " + starboot::QuoteCommandArgW(t.fullPath) +
@@ -506,46 +742,49 @@ static void CreateUniversalBootControls() {
     int y = kHeaderH + 46;
     const int L = 24;
 
-    // Row 1: Universal scan & registration actions
-    MkWnd(tab, L"BUTTON", L"Scan All Bootable Targets", BS_PUSHBUTTON | WS_TABSTOP, L, y, 184, 34, (HMENU)IDC_UB_SCAN);
-    MkWnd(tab, L"BUTTON", L"Add Selected to Menu", BS_PUSHBUTTON | WS_TABSTOP, L + 190, y, 156, 34, (HMENU)IDC_UB_ADD_SEL);
-    MkWnd(tab, L"BUTTON", L"Boot Selected Once", BS_PUSHBUTTON | WS_TABSTOP, L + 352, y, 146, 34, (HMENU)IDC_UB_BOOT_ONCE);
-    MkWnd(tab, L"BUTTON", L"Browse Any .efi / Kernel", BS_PUSHBUTTON | WS_TABSTOP, L + 504, y, 168, 34, (HMENU)IDC_UB_ADD_EFI);
-    MkWnd(tab, L"BUTTON", L"Add VHD/VHDX", BS_PUSHBUTTON | WS_TABSTOP, L + 678, y, 114, 34, (HMENU)IDC_UB_ADD_VHDX);
-    MkWnd(tab, L"BUTTON", L"Add WIM", BS_PUSHBUTTON | WS_TABSTOP, L + 798, y, 82, 34, (HMENU)IDC_UB_ADD_WIM);
-    MkWnd(tab, L"BUTTON", L"Add Legacy/XP/GRUB", BS_PUSHBUTTON | WS_TABSTOP, L + 886, y, 152, 34, (HMENU)IDC_UB_ADD_LEGACY);
-    y += 40;
+    // Row 1: Universal scan & multi-OS registration actions
+    MkWnd(tab, L"BUTTON", L"Scan All Bootable Targets", BS_PUSHBUTTON | WS_TABSTOP, L, y, 184, 32, (HMENU)IDC_UB_SCAN);
+    MkWnd(tab, L"BUTTON", L"Add Selected to Menu", BS_PUSHBUTTON | WS_TABSTOP, L + 190, y, 152, 32, (HMENU)IDC_UB_ADD_SEL);
+    MkWnd(tab, L"BUTTON", L"Boot Selected Once", BS_PUSHBUTTON | WS_TABSTOP, L + 348, y, 142, 32, (HMENU)IDC_UB_BOOT_ONCE);
+    MkWnd(tab, L"BUTTON", L"Browse Any .efi / Kernel", BS_PUSHBUTTON | WS_TABSTOP, L + 496, y, 166, 32, (HMENU)IDC_UB_ADD_EFI);
+    MkWnd(tab, L"BUTTON", L"Add VHD/VHDX", BS_PUSHBUTTON | WS_TABSTOP, L + 668, y, 112, 32, (HMENU)IDC_UB_ADD_VHDX);
+    MkWnd(tab, L"BUTTON", L"Add WIM", BS_PUSHBUTTON | WS_TABSTOP, L + 786, y, 80, 32, (HMENU)IDC_UB_ADD_WIM);
+    MkWnd(tab, L"BUTTON", L"Add Legacy/XP/GRUB", BS_PUSHBUTTON | WS_TABSTOP, L + 872, y, 154, 32, (HMENU)IDC_UB_ADD_LEGACY);
+    y += 38;
 
-    // Row 2: Disregard Integrity / Signature Checks & Kernel Options
-    HWND disChk = MkWnd(tab, L"BUTTON", L"Disregard Integrity && Sig Checks (No Verify / TestSigning)",
-                        BS_AUTOCHECKBOX | WS_TABSTOP, L, y + 4, 386, 26, (HMENU)IDC_UB_DISREGARD_CHK);
-    BootTip(disChk, L"Applies nointegritychecks on, testsigning on, loadoptions DISABLE_INTEGRITY_CHECKS, bootstatuspolicy IgnoreAllFailures (and /ForceUnsigned for driver injection).");
-    MkWnd(tab, L"BUTTON", L"Skip WinRE Loop", BS_AUTOCHECKBOX | WS_TABSTOP, L + 392, y + 4, 134, 26, (HMENU)IDC_UB_NOREC_CHK);
-    HWND oneChk = MkWnd(tab, L"BUTTON", L"1-Shot Watchdog", BS_AUTOCHECKBOX | WS_TABSTOP, L + 532, y + 4, 134, 26, (HMENU)IDC_UB_ONESHOT_CHK);
+    // Row 2: Windows 10/11 Integrity & Driver Signature Fixes
+    MkWnd(tab, L"BUTTON", L"Check Win10/11 DSE Blockers", BS_PUSHBUTTON | WS_TABSTOP, L, y, 206, 32, (HMENU)IDC_UB_DSE_PROBE);
+    MkWnd(tab, L"BUTTON", L"Disable HVCI && Blocklist", BS_PUSHBUTTON | WS_TABSTOP, L + 212, y, 182, 32, (HMENU)IDC_UB_FIX_HVCI);
+    MkWnd(tab, L"BUTTON", L"F7 One-Time DSE Boot", BS_PUSHBUTTON | WS_TABSTOP, L + 400, y, 168, 32, (HMENU)IDC_UB_F7_BOOT);
+    MkWnd(tab, L"BUTTON", L"Self-Sign Driver (.sys)", BS_PUSHBUTTON | WS_TABSTOP, L + 574, y, 162, 32, (HMENU)IDC_UB_SELFSIGN);
+    MkWnd(tab, L"BUTTON", L"Clone Unrestricted Entry", BS_PUSHBUTTON | WS_TABSTOP, L + 742, y, 184, 32, (HMENU)IDC_UB_CLONE_UNRES);
+    y += 38;
+
+    // Row 3: Opt-in flags + custom kernel/EFI loadoptions
+    HWND disChk = MkWnd(tab, L"BUTTON", L"Disregard Sig/Integrity (HVCI off + Debug + TestSign)",
+                        BS_AUTOCHECKBOX | WS_TABSTOP, L, y + 3, 366, 24, (HMENU)IDC_UB_DISREGARD_CHK);
+    BootTip(disChk, L"Applies hypervisorlaunchtype=off, debug=on, nointegritychecks=on, testsigning=on, IgnoreAllFailures, and /ForceUnsigned for DISM driver injection.");
+    MkWnd(tab, L"BUTTON", L"Skip WinRE Loop", BS_AUTOCHECKBOX | WS_TABSTOP, L + 370, y + 3, 130, 24, (HMENU)IDC_UB_NOREC_CHK);
+    HWND oneChk = MkWnd(tab, L"BUTTON", L"1-Shot Watchdog", BS_AUTOCHECKBOX | WS_TABSTOP, L + 504, y + 3, 130, 24, (HMENU)IDC_UB_ONESHOT_CHK);
     SendMessageW(oneChk, BM_SETCHECK, BST_CHECKED, 0);
-    MkWnd(tab, L"BUTTON", L"Clone Unrestricted Windows Entry", BS_PUSHBUTTON | WS_TABSTOP, L + 674, y, 234, 34, (HMENU)IDC_UB_CLONE_UNRES);
-    y += 40;
-
-    // Row 3: Custom kernel / EFI loadoptions input (for Linux EFISTUB or Windows custom switches)
-    MkWnd(tab, L"STATIC", L"Kernel / EFI LoadOptions (optional):", SS_LEFT, L, y + 5, 232, 22, nullptr);
-    HWND optEdit = MkWnd(tab, L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, L + 236, y, 802, 28, (HMENU)IDC_UB_OPTS_EDIT, WS_EX_CLIENTEDGE);
+    HWND optEdit = MkWnd(tab, L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, L + 640, y + 1, 480, 27, (HMENU)IDC_UB_OPTS_EDIT, WS_EX_CLIENTEDGE);
     SendMessageW(optEdit, EM_SETCUEBANNER, FALSE,
-                 reinterpret_cast<LPARAM>(L"e.g. root=UUID=... ro initrd=\\EFI\\Linux\\initramfs.img  (or DISABLE_INTEGRITY_CHECKS)"));
-    y += 36;
+                 reinterpret_cast<LPARAM>(L"Optional Kernel/EFI LoadOptions (e.g. root=UUID=... initrd=\\initramfs.img)"));
+    y += 34;
 
     // Discovered bootable targets ListView
-    MkList(tab, IDC_UB_LIST, L, y, 1120, 224);
+    MkList(tab, IDC_UB_LIST, L, y, 1120, 200);
     HWND lv = UbCtl(IDC_UB_LIST);
     SetWindowLongPtrW(lv, GWL_STYLE, GetWindowLongPtrW(lv, GWL_STYLE) | LVS_SINGLESEL | WS_TABSTOP);
     AddCol(lv, L"Bootable OS / Loader", 250, 0);
     AddCol(lv, L"Type", 140, 1);
     AddCol(lv, L"Arch / Signature", 160, 2);
     AddCol(lv, L"Path", 540, 3);
-    y += 234;
+    y += 208;
 
     // Log
     HWND logEd = MkWnd(tab, L"EDIT", L"", WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
-                       L, y, 1120, 174, (HMENU)IDC_UB_LOG, WS_EX_CLIENTEDGE);
+                       L, y, 1120, 172, (HMENU)IDC_UB_LOG, WS_EX_CLIENTEDGE);
     SendMessageW(logEd, WM_SETFONT, reinterpret_cast<WPARAM>(g_fMono), TRUE);
 }
 
@@ -554,6 +793,10 @@ static bool UniversalBootCommand(int id, int /*code*/) {
     case IDC_UB_SCAN:        ScanAllUniversalTargets(); return true;
     case IDC_UB_ADD_SEL:     RegisterSelectedUniversalTarget(false); return true;
     case IDC_UB_BOOT_ONCE:   RegisterSelectedUniversalTarget(true); return true;
+    case IDC_UB_DSE_PROBE:   ProbeWin1011DseBlockers(); return true;
+    case IDC_UB_FIX_HVCI:    DisableHvciAndBlocklist(); return true;
+    case IDC_UB_F7_BOOT:     TriggerF7OneTimeDseBoot(); return true;
+    case IDC_UB_SELFSIGN:    SelfSignDriverForTestMode(); return true;
     case IDC_UB_ADD_EFI: {
         wchar_t p[1024] = {};
         BrowseFile(g_hMain, L"UEFI Bootloader / EFISTUB Kernel (*.efi;vmlinuz*;bzImage*)\0*.efi;vmlinuz*;bzImage*\0All files (*.*)\0*.*\0", p, ARRAYSIZE(p));

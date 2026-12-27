@@ -108,15 +108,17 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           cat <<EOF > /tmp/release-notes.md
-          ## StarBoot ${TAG} — Universal Boot & Resilient Recovery Edition
+          ## StarBoot ${TAG} — Universal Boot & Win10/11 DSE Fixer
 
           ### Highlights
-          - **Universal Multi-OS & Multi-Format Boot Manager (\`Universal Boot\` tab)**: Auto-scans all disks & unmounted ESPs for Windows (Vista–11 & XP \`ntldr\`), Linux (**GRUB2**, **systemd-boot**, **shim**), **rEFInd**, **OpenCore**, **Clover**, **Ventoy**, **FreeBSD**, **UEFI Shell**, **MemTest86**, **Linux EFISTUB kernels** (custom \`loadoptions\`), standalone **VHD/VHDX**, auto-\`boot.sdi\` **WIM**, and Legacy BIOS **GRUB4DOS** / VBR chainloaders — with built-in PE/UEFI architecture & Authenticode inspector.
-          - **Disregard Integrity & Signature Checks Option**: Opt-in toggle + **1-Click Clone Unrestricted Windows Entry** applying \`nointegritychecks on\`, \`testsigning on\`, \`loadoptions DISABLE_INTEGRITY_CHECKS\`, \`bootstatuspolicy IgnoreAllFailures\`, optional \`recoveryenabled No\`, 1-shot \`bootsequence\` watchdog, and \`/ForceUnsigned\` offline DISM driver injection (preserving the stock Windows boot entry untouched).
-          - **Non-Blocking Async Engine**: Job-Object worker threads with live log streaming, DISM/SFC progress bar, explicit Cancel, and non-hanging stdin for \`bootrec /rebuildbcd\`.
-          - **Unified WinRE / Offline-Target Recovery Bar & Locale-Independent BCD Hive Reader (\`RegLoadAppKeyW\`)**.
-          - **SHA-256 Write-Ahead Rollback Journal**, **BitLocker 1-Boot Suspend**, **Secure Boot & SMART Health Guards**, **Deep Offline 0x7B / Driver Quarantine / Native \`MDMP\`+\`PAGEDU64\` BSOD Analyzer**, **4Kn GPT CRC32 Mirror Repair & UEFI NVRAM Snapshot**, and **Async \`\\\\?\\\` Bad-Sector File Rescue**.
-          - **Zero External DLL Dependencies**: Verified x64 & x86 single-EXE binaries audited for stock Windows system DLLs only.
+          - **Windows 10/11 Integrity & Driver Signature Fixer (\`Universal Boot\` tab)**:
+            - **\`Check Win10/11 DSE Blockers\`**: Detects UEFI Secure Boot policy lock, HVCI (Memory Integrity + UEFI Lock), VBS, Microsoft Vulnerable Driver Blocklist, and active ESP WDAC \`.cip\` policies.
+            - **\`Disable HVCI & Blocklist\`**: Journaled live & offline \`SYSTEM\` hive fix setting \`HypervisorEnforcedCodeIntegrity\\Enabled=0\`, \`EnableVirtualizationBasedSecurity=0\`, and \`VulnerableDriverBlocklistEnable=0\`.
+            - **\`F7 One-Time DSE Boot\`**: Works **even with Secure Boot ON** via \`onetimeadvancedoptions on\` + guided F7 Startup Settings reboot.
+            - **\`Self-Sign Driver (.sys)\`**: Zero-WDK local Code-Signing cert creation, \`LocalMachine\\Root\` + \`TrustedPublisher\` trust, and SHA-256 Authenticode signing so Windows 10/11 loads custom drivers persistently under \`testsigning on\`.
+            - **Upgraded \`Clone Unrestricted Entry\`**: Configures \`hypervisorlaunchtype off\`, \`dbgsettings local\`, \`debug on\` (so Win10/11 \`ci.dll\` honors \`nointegritychecks\`), \`nointegritychecks on\`, \`testsigning on\`, and \`IgnoreAllFailures\` on a separate cloned entry (or guides directly to F7 / UEFI Setup when Secure Boot is ON).
+          - **Universal Multi-OS & Multi-Format Boot Manager**: Auto-scans all disks & ESPs for Windows (Vista–11 & XP \`ntldr\`), Linux (GRUB2/systemd-boot/shim/EFISTUB), rEFInd, OpenCore, Clover, Ventoy, FreeBSD, UEFI Shell, MemTest86, standalone VHD/VHDX, auto-\`boot.sdi\` WIM, and Legacy BIOS \`bootsector\`/\`grldr.mbr\`.
+          - **Zero External DLL Dependencies**: Audited x64 & x86 single-EXE binaries + Inno Setup installers + 73 passing unit tests.
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber

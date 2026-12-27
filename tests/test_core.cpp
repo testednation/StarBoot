@@ -285,18 +285,35 @@ static void TestPeInspectorAndUniversalBoot() {
     CHECK(IdentifyEfiBootloader(L"S:\\EFI\\Linux\\vmlinuz-linux.efi") == L"Linux EFISTUB Kernel", "Identify EFISTUB kernel");
     CHECK(IdentifyEfiBootloader(L"S:\\EFI\\ventoy\\ventoyx64.efi") == L"Ventoy Multi-ISO Loader", "Identify Ventoy");
 
-    // 3. Unrestricted (Disregard Integrity/Signature Checks) BCD builder
+    // 3. Unrestricted Win10/11 (Disregard Integrity/Signature Checks) BCD builder
     const std::wstring g = L"{11111111-2222-3333-4444-555555555555}";
     UnrestrictedBootOptions uopt;
     uopt.disableRecoveryLoop = true;
     uopt.oneShotWatchdog = true;
     auto ucmds = BuildUnrestrictedBcdArgs(g, uopt);
-    CHECK(ucmds.size() == 7, "Unrestricted BCD builder produces 7 commands");
-    CHECK(ucmds[0].find(L"nointegritychecks on") != std::wstring::npos, "Includes nointegritychecks on");
-    CHECK(ucmds[1].find(L"testsigning on") != std::wstring::npos, "Includes testsigning on");
-    CHECK(ucmds[2].find(L"DISABLE_INTEGRITY_CHECKS") != std::wstring::npos, "Includes DISABLE_INTEGRITY_CHECKS");
-    CHECK(ucmds[3].find(L"IgnoreAllFailures") != std::wstring::npos, "Includes IgnoreAllFailures");
-    CHECK(ucmds[6].find(L"/bootsequence") != std::wstring::npos, "Includes 1-shot bootsequence watchdog");
+    CHECK(ucmds.size() == 9, "Win10/11 Unrestricted BCD builder produces 9 commands");
+    CHECK(ucmds[0].find(L"hypervisorlaunchtype off") != std::wstring::npos, "Includes hypervisorlaunchtype off (disables HVCI override)");
+    CHECK(ucmds[1].find(L"nointegritychecks on") != std::wstring::npos, "Includes nointegritychecks on");
+    CHECK(ucmds[2].find(L"testsigning on") != std::wstring::npos, "Includes testsigning on");
+    CHECK(ucmds[3].find(L"debug on") != std::wstring::npos, "Includes debug on (required for Win10/11 ci.dll)");
+    CHECK(ucmds[4].find(L"DISABLE_INTEGRITY_CHECKS") != std::wstring::npos, "Includes DISABLE_INTEGRITY_CHECKS");
+    CHECK(ucmds[5].find(L"IgnoreAllFailures") != std::wstring::npos, "Includes IgnoreAllFailures");
+    CHECK(ucmds[8].find(L"/bootsequence") != std::wstring::npos, "Includes 1-shot bootsequence watchdog");
+
+    // 3b. Win10/11 DSE Blocker Evaluator
+    Win1011DseState blocked;
+    blocked.secureBootOn = true;
+    blocked.hvciEnabled = true;
+    blocked.vulnBlocklistOn = true;
+    blocked.activeCiPolicies = 2;
+    auto diag = EvaluateWin1011DseState(blocked);
+    CHECK(!diag.persistentAllowed, "Secure Boot ON flags persistent BCD flags as blocked");
+    CHECK(diag.blockers.size() == 4, "All 4 Win10/11 blockers reported cleanly");
+    CHECK(diag.fixes.size() >= 5, "Actionable Win10/11 fixes suggested");
+
+    Win1011DseState ready;
+    auto diagOk = EvaluateWin1011DseState(ready);
+    CHECK(diagOk.persistentAllowed && diagOk.blockers.empty(), "Clean system reports zero DSE blockers");
 
     // 4. Universal EFI + Linux EFISTUB command builder
     auto ecmds = BuildUniversalEfiArgs(g, L"S:", L"\\EFI\\Linux\\vmlinuz.efi", L"root=UUID=1234 ro initrd=\\initramfs.img", true);
@@ -306,7 +323,7 @@ static void TestPeInspectorAndUniversalBoot() {
 
     // 5. Standalone VHDX & Legacy BIOS chainloader builders
     auto vcmds = BuildStandaloneVhdxArgs(g, L"Windows 11 VHDX", L"D:\\VMs\\Win11.vhdx", true, true, false);
-    CHECK(vcmds.size() == 11, "Standalone unrestricted VHDX emits 11 commands");
+    CHECK(vcmds.size() == 13, "Standalone unrestricted Win10/11 VHDX emits 13 commands");
     CHECK(vcmds[1].find(L"vhd=[D:]\\VMs\\Win11.vhdx") != std::wstring::npos, "VHDX device syntax valid");
 
     auto lcmds = BuildLegacyChainloadArgs(g, L"GRUB4DOS / ISO Loader", L"C:", L"\\grldr.mbr", false, true);

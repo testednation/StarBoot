@@ -996,7 +996,9 @@ inline std::wstring IdentifyEfiBootloader(const std::wstring& fullPath) {
 struct UnrestrictedBootOptions {
     bool noIntegrityChecks = true;    // bcdedit /set <id> nointegritychecks on
     bool testSigning = true;          // bcdedit /set <id> testsigning on
-    bool disableIntegrityOpt = true;  // bcdedit /set <id> loadoptions DISABLE_INTEGRITY_CHECKS
+    bool disableHypervisor = true;    // bcdedit /set <id> hypervisorlaunchtype off (REQUIRED to prevent Win10/11 HVCI override!)
+    bool enableKernelDebug = true;    // bcdedit /set <id> debug on (REQUIRED for Win10/11 ci.dll to honor nointegritychecks!)
+    bool disableIntegrityOpt = true;  // bcdedit /set <id> loadoptions DISABLE_INTEGRITY_CHECKS (legacy Win7/8 compat)
     bool ignoreAllFailures = true;    // bcdedit /set <id> bootstatuspolicy IgnoreAllFailures
     bool disableRecoveryLoop = false; // bcdedit /set <id> recoveryenabled No
     bool showDriversSos = false;      // bcdedit /set <id> sos on
@@ -1004,14 +1006,16 @@ struct UnrestrictedBootOptions {
 };
 
 // Generates deterministic, safely-quoted bcdedit argument sequences for relaxing
-// Windows boot integrity & driver signature checks on a specific cloned loader GUID.
+// Windows 10/11 boot integrity & driver signature checks on a specific cloned loader GUID.
 inline std::vector<std::wstring> BuildUnrestrictedBcdArgs(const std::wstring& loaderGuid,
                                                           const UnrestrictedBootOptions& opt) {
     std::vector<std::wstring> cmds;
     if (!IsValidGuidW(loaderGuid)) return cmds;
     const std::wstring set = L"/set " + loaderGuid + L" ";
+    if (opt.disableHypervisor)   cmds.push_back(set + L"hypervisorlaunchtype off");
     if (opt.noIntegrityChecks)   cmds.push_back(set + L"nointegritychecks on");
     if (opt.testSigning)         cmds.push_back(set + L"testsigning on");
+    if (opt.enableKernelDebug)   cmds.push_back(set + L"debug on");
     if (opt.disableIntegrityOpt) cmds.push_back(set + L"loadoptions DISABLE_INTEGRITY_CHECKS");
     if (opt.ignoreAllFailures)   cmds.push_back(set + L"bootstatuspolicy IgnoreAllFailures");
     if (opt.disableRecoveryLoop) cmds.push_back(set + L"recoveryenabled No");
@@ -1019,6 +1023,50 @@ inline std::vector<std::wstring> BuildUnrestrictedBcdArgs(const std::wstring& lo
     cmds.push_back(L"/displayorder " + loaderGuid + L" /addlast");
     if (opt.oneShotWatchdog)     cmds.push_back(L"/bootsequence " + loaderGuid);
     return cmds;
+}
+
+// Evaluates the 6 Windows 10/11 blockers that cause 'bcdedit /set nointegritychecks on'
+// to fail or be silently ignored by winload.efi / ci.dll / HVCI.
+struct Win1011DseState {
+    bool secureBootOn = false;
+    bool hvciEnabled = false;
+    bool hvciUefiLocked = false;
+    bool vbsEnabled = false;
+    bool vulnBlocklistOn = false;
+    int activeCiPolicies = 0;
+};
+
+struct Win1011DseDiagnosis {
+    bool persistentAllowed = true;
+    std::vector<std::wstring> blockers;
+    std::vector<std::wstring> fixes;
+};
+
+inline Win1011DseDiagnosis EvaluateWin1011DseState(const Win1011DseState& st) {
+    Win1011DseDiagnosis d;
+    if (st.secureBootOn) {
+        d.persistentAllowed = false;
+        d.blockers.push_back(L"[BLOCKER] UEFI Secure Boot is ON: Windows protects testsigning, nointegritychecks & debug via Secure Boot policy.");
+        d.fixes.push_back(L"Option A (Works WITH Secure Boot ON): Click 'F7 One-Time DSE Boot' to disable Driver Signature Enforcement for 1 boot.");
+        d.fixes.push_back(L"Option B (Persistent): Restart into UEFI Setup, disable Secure Boot, then re-run 'Clone Unrestricted Windows Entry'.");
+    }
+    if (st.hvciEnabled || st.vbsEnabled) {
+        d.blockers.push_back(st.hvciUefiLocked
+            ? L"[BLOCKER] HVCI (Memory Integrity) is ON with UEFI Lock: Hypervisor enforces kernel signatures independently of BCD."
+            : L"[BLOCKER] HVCI (Memory Integrity) / VBS is ON: Hypervisor overrides BCD nointegritychecks & blocks unsigned/legacy drivers.");
+        d.fixes.push_back(L"Click 'Disable HVCI & Driver Blocklist' + ensure hypervisorlaunchtype=off on the cloned boot entry.");
+    }
+    if (st.vulnBlocklistOn) {
+        d.blockers.push_back(L"[BLOCKER] Microsoft Vulnerable Driver Blocklist is ON: blocks older/unapproved .sys drivers (Code 39 / Code 1275).");
+        d.fixes.push_back(L"Click 'Disable HVCI & Driver Blocklist' (sets VulnerableDriverBlocklistEnable=0 with rollback journal).");
+    }
+    if (st.activeCiPolicies > 0) {
+        d.blockers.push_back(L"[BLOCKER] Found " + std::to_wstring(st.activeCiPolicies) +
+                             L" active WDAC Code Integrity policy file(s) in ESP\\EFI\\Microsoft\\Boot\\CiPolicies\\Active\\.");
+        d.fixes.push_back(L"Back up or remove custom .cip policies from the ESP if WDAC is rejecting local drivers.");
+    }
+    d.fixes.push_back(L"Note: Windows 10/11 ci.dll ignores bare 'nointegritychecks on' alone — use 'Clone Unrestricted Entry' (sets hypervisorlaunchtype=off + debug=on + testsigning=on + nointegritychecks=on) OR 'Self-Sign Driver (.sys)' for persistent Test Mode loading.");
+    return d;
 }
 
 // Builds bcdedit arguments to register ANY UEFI .efi application or Linux EFISTUB kernel
@@ -1071,8 +1119,10 @@ inline std::vector<std::wstring> BuildStandaloneVhdxArgs(const std::wstring& loa
     cmds.push_back(set + L"path " + (uefi ? L"\\Windows\\System32\\winload.efi" : L"\\Windows\\System32\\winload.exe"));
     cmds.push_back(set + L"detecthal yes");
     if (disregardIntegrity) {
+        cmds.push_back(set + L"hypervisorlaunchtype off");
         cmds.push_back(set + L"nointegritychecks on");
         cmds.push_back(set + L"testsigning on");
+        cmds.push_back(set + L"debug on");
         cmds.push_back(set + L"loadoptions DISABLE_INTEGRITY_CHECKS");
         cmds.push_back(set + L"bootstatuspolicy IgnoreAllFailures");
     }

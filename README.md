@@ -1,20 +1,26 @@
-# StarBoot v2.1.0
+# StarBoot v2.2.0
 
 A **bulletproof, zero-dependency** Win32 C++17 GUI universal multi-OS boot manager, boot-image toolkit, WinRE/WinPE recovery suite, offline 0x7B & BSOD analyzer, safe BCD/UEFI/GPT editor, and long-path file rescue utility for Windows (x64 & x86).
 
-![StarBoot v2.1.0 Universal Boot & Recovery Toolkit](screenshots/starboot.png)
+![StarBoot v2.2.0 Universal Boot & Win10/11 DSE Fixer](screenshots/starboot.png)
 
-## What's New in v2.1.0 ("Universal Boot & Unrestricted Loader Edition")
+## What's New in v2.2.0 ("Windows 10/11 Integrity & DSE Fixer")
+
+Why `bcdedit /set nointegritychecks on` alone fails on Windows 10/11 — and how StarBoot v2.2.0 fixes every layer:
+
+- **1-Click `Check Win10/11 DSE Blockers`**: Probes all 5 real Windows 10/11 blockers in one click — **UEFI Secure Boot** (which blocks `bcdedit` with *"The value is protected by Secure Boot policy"*), **HVCI / Memory Integrity** (which overrides BCD inside the hypervisor), **VBS (Device Guard)**, **Microsoft Vulnerable Driver Blocklist**, and active **ESP WDAC `.cip` policies**.
+- **1-Click `Disable HVCI & Blocklist` (Live & Offline `SYSTEM` Hive)**: Safely disables `HypervisorEnforcedCodeIntegrity\Enabled`, `EnableVirtualizationBasedSecurity`, and `VulnerableDriverBlocklistEnable` with SHA-256 rollback journaling so HVCI & the driver blocklist stop rejecting custom/legacy `.sys` drivers.
+- **1-Click `F7 One-Time DSE Boot` (Works EVEN WITH Secure Boot ON!)**: Sets `bcdedit /set {current} onetimeadvancedoptions on` and offers instant reboot directly into Windows Startup Settings where pressing **7 / F7** disables Driver Signature Enforcement cleanly for that boot.
+- **1-Click `Self-Sign Driver (.sys)` (Zero WDK Required)**: Because Windows 10/11 x64 refuses *completely unsigned* `.sys` drivers even under `testsigning on`, StarBoot creates/reuses a local `StarBoot Local Test Signing` code-signing certificate, installs it into `LocalMachine\Root` + `TrustedPublisher`, backs up `.orig`, and Authenticode-signs the driver with SHA-256 for persistent Test Mode loading.
+- **Upgraded `Clone Unrestricted Entry` for Windows 10/11**: Configures the full working Windows 10/11 stack (`hypervisorlaunchtype off` + `dbgsettings local` + `debug on` so `ci.dll` honors `nointegritychecks` + `nointegritychecks on` + `testsigning on` + `bootstatuspolicy IgnoreAllFailures`) — and if Secure Boot is ON, offers immediate **F7 One-Time DSE Boot** or **Restart into UEFI Setup** instead of failing cryptically.
+
+## Universal Boot Manager (v2.1.0+)
 
 - **Universal Multi-OS & Multi-Format Boot Manager (`Universal Boot` tab)**:
   - **1-Click Universal Scanner**: Scans all disks & partitions (auto-mounting unlettered FAT32 ESPs safely) to discover Windows (Vista–11 + legacy XP/2003 `ntldr`), Linux (**GRUB2** for Ubuntu/Debian/Fedora/Arch/openSUSE/Kali/Manjaro, **systemd-boot**, **shim**), **rEFInd**, **OpenCore**, **Clover**, **Ventoy**, **FreeBSD**, **UEFI Shell**, **MemTest86**, **Linux EFISTUB kernels** (`vmlinuz`/`bzImage`), standalone **VHD/VHDX**, **WIM/WinPE**, and Legacy BIOS **GRUB4DOS** (`grldr.mbr`) / VBR chainloaders.
   - **Built-In PE/UEFI Binary Inspector**: Verifies x64 / IA32 / ARM64 architecture, `EFI_APPLICATION` subsystem, and Authenticode certificate table presence before registering any `.efi` binary.
-  - **Direct Linux EFISTUB & Custom `.efi` Boot**: Register any `.efi` application or Linux EFISTUB kernel with custom kernel `loadoptions` (e.g., `root=UUID=... ro initrd=\EFI\Linux\initramfs.img`) + 1-shot UEFI `BootNext` watchdog.
-  - **Standalone VHD/VHDX & Auto-`boot.sdi` WIM Boot**: Creates native-boot VHD/VHDX and RAM-disk WIM entries from scratch with no template loader required.
-  - **Legacy BIOS / CSM Chainloader**: Registers real-mode `ntldr` (Windows XP/2003) and `bootsector` (`grldr.mbr` / Linux VBR / FreeDOS) entries cleanly.
-- **Disregard Integrity & Signature Checks Option**:
-  - Dedicated opt-in toggle (`Disregard Integrity & Sig Checks`) + **1-Click Clone Unrestricted Windows Entry** that clones your active Windows loader (preserving the stock entry untouched) with `nointegritychecks on`, `testsigning on`, `loadoptions DISABLE_INTEGRITY_CHECKS`, `bootstatuspolicy IgnoreAllFailures`, optional `recoveryenabled No` (skip WinRE loop), and 1-shot `bootsequence` watchdog.
-  - Automatically applies `/ForceUnsigned` when injecting unsigned storage/VMD/NVMe INF drivers into offline Windows via DISM.
+  - **Direct Linux EFISTUB & Custom `.efi` Boot**: Register any `.efi` application or Linux EFISTUB kernel with custom kernel `loadoptions` + 1-shot UEFI `BootNext` watchdog.
+  - **Standalone VHD/VHDX, Auto-`boot.sdi` WIM & Legacy BIOS/CSM Chainloader** + `/ForceUnsigned` offline INF driver injection.
 
 ## Core Resilience Highlights (v2.0.0+)
 
@@ -36,12 +42,12 @@ A **bulletproof, zero-dependency** Win32 C++17 GUI universal multi-OS boot manag
 
 ## Download
 
-Get the latest compiled x64 & x86 binaries, portable ZIPs, Inno Setup installers, and `SHA256SUMS.txt` on the **[GitHub Releases page](https://github.com/testednation/StarBoot/releases/tag/v2.1.0)**:
+Get the latest compiled x64 & x86 binaries, portable ZIPs, Inno Setup installers, and `SHA256SUMS.txt` on the **[GitHub Releases page](https://github.com/testednation/StarBoot/releases/tag/v2.2.0)**:
 
-- `StarBoot-v2.1.0-x64.exe` (Standalone 64-bit EXE, zero dependencies)
-- `StarBoot-v2.1.0-x86.exe` (Standalone 32-bit EXE, zero dependencies)
-- `StarBoot-v2.1.0-portable-x64.zip` / `StarBoot-v2.1.0-portable-x86.zip`
-- `StarBoot-v2.1.0-setup-x64.exe` / `StarBoot-v2.1.0-setup-x86.exe` (Inno Setup installers)
+- `StarBoot-v2.2.0-x64.exe` (Standalone 64-bit EXE, zero dependencies)
+- `StarBoot-v2.2.0-x86.exe` (Standalone 32-bit EXE, zero dependencies)
+- `StarBoot-v2.2.0-portable-x64.zip` / `StarBoot-v2.2.0-portable-x86.zip`
+- `StarBoot-v2.2.0-setup-x64.exe` / `StarBoot-v2.2.0-setup-x86.exe` (Inno Setup installers)
 - `SHA256SUMS.txt`
 
 ## Build & Verify
