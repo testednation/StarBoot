@@ -894,4 +894,218 @@ struct JournalRecord {
     }
 };
 
+// ============================================================================
+// 9. Zero-Dependency PE / UEFI Binary Inspector & Universal Boot Builders
+// ============================================================================
+struct PeInspection {
+    bool validPe = false;
+    bool isPe64 = false;
+    bool isEfiApp = false;
+    bool isKernelDriver = false;
+    bool hasAuthenticodeTable = false;
+    uint16_t machine = 0;     // 0x8664 = x64, 0x014C = x86, 0xAA64 = ARM64
+    uint16_t subsystem = 0;   // 10 = EFI_APPLICATION, 11 = EFI_BOOT_DRIVER, 1 = NATIVE
+    std::wstring archName;    // L"x64", L"x86/IA32", L"ARM64", L"Unknown"
+    std::wstring kindName;    // L"UEFI Application", L"UEFI Driver", L"Kernel Driver", L"Win32 PE"
+};
+
+inline PeInspection InspectPeBytes(const uint8_t* data, size_t len) {
+    PeInspection out;
+    if (!data || len < 0x80) return out;
+    if (data[0] != 'M' || data[1] != 'Z') return out;
+    const uint32_t peOff = ReadLe32(data + 0x3C);
+    if (peOff > len || len - peOff < 24) return out;
+    if (std::memcmp(data + peOff, "PE\0\0", 4) != 0) return out;
+
+    const uint8_t* coff = data + peOff + 4;
+    out.machine = ReadLe16(coff + 0);
+    const uint16_t optSize = ReadLe16(coff + 16);
+    if (peOff + 24 + optSize > len || optSize < 96) return out;
+
+    const uint8_t* opt = coff + 20;
+    const uint16_t optMagic = ReadLe16(opt + 0);
+    if (optMagic != 0x010Bu && optMagic != 0x020Bu) return out; // PE32 or PE32+
+    out.validPe = true;
+    out.isPe64 = (optMagic == 0x020Bu);
+    out.subsystem = ReadLe16(opt + 68);
+    out.isEfiApp = (out.subsystem == 10u);
+    out.isKernelDriver = (out.subsystem == 1u);
+
+    // Authenticode Certificate Table is DataDirectory[4] (offset 128 in PE32, 144 in PE32+)
+    const size_t ddOff = out.isPe64 ? 112u : 96u;
+    const size_t secDirOff = ddOff + 4u * 8u;
+    if (optSize >= secDirOff + 8u) {
+        const uint32_t certOff  = ReadLe32(opt + secDirOff);
+        const uint32_t certSize = ReadLe32(opt + secDirOff + 4);
+        out.hasAuthenticodeTable = (certOff > 0 && certSize >= 8);
+    }
+
+    switch (out.machine) {
+    case 0x8664u: out.archName = L"x64"; break;
+    case 0x014Cu: out.archName = L"x86/IA32"; break;
+    case 0xAA64u: out.archName = L"ARM64"; break;
+    default:      out.archName = L"Unknown"; break;
+    }
+
+    switch (out.subsystem) {
+    case 10u: out.kindName = L"UEFI Application"; break;
+    case 11u: out.kindName = L"UEFI Boot Driver"; break;
+    case 12u: out.kindName = L"UEFI Runtime Driver"; break;
+    case 1u:  out.kindName = L"Native / Kernel"; break;
+    default:  out.kindName = L"Win32 PE"; break;
+    }
+    return out;
+}
+
+// Identifies common OS & third-party UEFI bootloaders / EFISTUB kernels from path
+inline std::wstring IdentifyEfiBootloader(const std::wstring& fullPath) {
+    const std::wstring low = ToLowerW(fullPath);
+    if (low.find(L"bootmgfw.efi") != std::wstring::npos) return L"Windows Boot Manager";
+    if (low.find(L"grubx64.efi") != std::wstring::npos || low.find(L"grubia32.efi") != std::wstring::npos ||
+        low.find(L"grubaa64.efi") != std::wstring::npos) {
+        if (low.find(L"\\ubuntu\\") != std::wstring::npos) return L"Ubuntu Linux (GRUB2)";
+        if (low.find(L"\\debian\\") != std::wstring::npos) return L"Debian Linux (GRUB2)";
+        if (low.find(L"\\fedora\\") != std::wstring::npos) return L"Fedora Linux (GRUB2)";
+        if (low.find(L"\\arch\\")   != std::wstring::npos) return L"Arch Linux (GRUB2)";
+        if (low.find(L"\\opensuse") != std::wstring::npos) return L"openSUSE Linux (GRUB2)";
+        if (low.find(L"\\kali\\")   != std::wstring::npos) return L"Kali Linux (GRUB2)";
+        if (low.find(L"\\manjaro\\")!= std::wstring::npos) return L"Manjaro Linux (GRUB2)";
+        return L"Linux (GRUB2)";
+    }
+    if (low.find(L"shimx64.efi") != std::wstring::npos || low.find(L"shimia32.efi") != std::wstring::npos)
+        return L"Linux Secure-Boot Shim";
+    if (low.find(L"systemd-boot") != std::wstring::npos) return L"Linux (systemd-boot)";
+    if (low.find(L"refind") != std::wstring::npos)       return L"rEFInd Boot Manager";
+    if (low.find(L"opencore.efi") != std::wstring::npos) return L"OpenCore Bootloader";
+    if (low.find(L"cloverx64.efi") != std::wstring::npos || low.find(L"cloveria32.efi") != std::wstring::npos)
+        return L"Clover EFI Bootloader";
+    if (low.find(L"ventoy") != std::wstring::npos)       return L"Ventoy Multi-ISO Loader";
+    if (low.find(L"freebsd") != std::wstring::npos || low.find(L"\\loader.efi") != std::wstring::npos)
+        return L"FreeBSD UEFI Loader";
+    if (low.find(L"vmlinuz") != std::wstring::npos || low.find(L"bzimage") != std::wstring::npos)
+        return L"Linux EFISTUB Kernel";
+    if (low.find(L"shell") != std::wstring::npos && low.find(L".efi") != std::wstring::npos)
+        return L"UEFI Interactive Shell";
+    if (low.find(L"memtest") != std::wstring::npos)      return L"MemTest86 UEFI";
+    if (low.find(L"ipxe") != std::wstring::npos)         return L"iPXE Network Bootloader";
+    if (low.find(L"bootx64.efi") != std::wstring::npos || low.find(L"bootia32.efi") != std::wstring::npos)
+        return L"UEFI Fallback Bootloader";
+    return L"Custom UEFI Application";
+}
+
+struct UnrestrictedBootOptions {
+    bool noIntegrityChecks = true;    // bcdedit /set <id> nointegritychecks on
+    bool testSigning = true;          // bcdedit /set <id> testsigning on
+    bool disableIntegrityOpt = true;  // bcdedit /set <id> loadoptions DISABLE_INTEGRITY_CHECKS
+    bool ignoreAllFailures = true;    // bcdedit /set <id> bootstatuspolicy IgnoreAllFailures
+    bool disableRecoveryLoop = false; // bcdedit /set <id> recoveryenabled No
+    bool showDriversSos = false;      // bcdedit /set <id> sos on
+    bool oneShotWatchdog = false;     // bcdedit /bootsequence <id>
+};
+
+// Generates deterministic, safely-quoted bcdedit argument sequences for relaxing
+// Windows boot integrity & driver signature checks on a specific cloned loader GUID.
+inline std::vector<std::wstring> BuildUnrestrictedBcdArgs(const std::wstring& loaderGuid,
+                                                          const UnrestrictedBootOptions& opt) {
+    std::vector<std::wstring> cmds;
+    if (!IsValidGuidW(loaderGuid)) return cmds;
+    const std::wstring set = L"/set " + loaderGuid + L" ";
+    if (opt.noIntegrityChecks)   cmds.push_back(set + L"nointegritychecks on");
+    if (opt.testSigning)         cmds.push_back(set + L"testsigning on");
+    if (opt.disableIntegrityOpt) cmds.push_back(set + L"loadoptions DISABLE_INTEGRITY_CHECKS");
+    if (opt.ignoreAllFailures)   cmds.push_back(set + L"bootstatuspolicy IgnoreAllFailures");
+    if (opt.disableRecoveryLoop) cmds.push_back(set + L"recoveryenabled No");
+    if (opt.showDriversSos)      cmds.push_back(set + L"sos on");
+    cmds.push_back(L"/displayorder " + loaderGuid + L" /addlast");
+    if (opt.oneShotWatchdog)     cmds.push_back(L"/bootsequence " + loaderGuid);
+    return cmds;
+}
+
+// Builds bcdedit arguments to register ANY UEFI .efi application or Linux EFISTUB kernel
+// under UEFI firmware ({fwbootmgr}) with optional loadoptions and 1-shot bootsequence.
+inline std::vector<std::wstring> BuildUniversalEfiArgs(const std::wstring& entryGuid,
+                                                       const std::wstring& driveColon,
+                                                       const std::wstring& relativeEfiPath,
+                                                       const std::wstring& loadOptions = L"",
+                                                       bool bootOnce = false) {
+    std::vector<std::wstring> cmds;
+    if (!IsValidGuidW(entryGuid) || driveColon.size() != 2 || driveColon[1] != L':' || relativeEfiPath.empty())
+        return cmds;
+    std::wstring rel = relativeEfiPath;
+    if (rel.front() != L'\\') rel.insert(rel.begin(), L'\\');
+    const std::wstring qPath = QuoteCommandArgW(rel);
+    if (qPath.empty()) return cmds;
+
+    const std::wstring set = L"/set " + entryGuid + L" ";
+    cmds.push_back(set + L"device partition=" + driveColon);
+    cmds.push_back(set + L"path " + qPath);
+    if (!loadOptions.empty()) {
+        const std::wstring qOpts = QuoteCommandArgW(loadOptions);
+        if (!qOpts.empty()) cmds.push_back(set + L"loadoptions " + qOpts);
+    }
+    cmds.push_back(L"/set {fwbootmgr} displayorder " + entryGuid + L" /addlast");
+    if (bootOnce) cmds.push_back(L"/set {fwbootmgr} bootsequence " + entryGuid);
+    return cmds;
+}
+
+// Builds bcdedit arguments for a standalone native-boot VHD/VHDX osloader (no template required!)
+inline std::vector<std::wstring> BuildStandaloneVhdxArgs(const std::wstring& loaderGuid,
+                                                         const std::wstring& title,
+                                                         const std::wstring& fullVhdxPath,
+                                                         bool uefi,
+                                                         bool disregardIntegrity = false,
+                                                         bool bootOnce = false) {
+    std::vector<std::wstring> cmds;
+    if (!IsValidGuidW(loaderGuid) || fullVhdxPath.size() < 5 || fullVhdxPath[1] != L':' || fullVhdxPath[2] != L'\\')
+        return cmds;
+    const std::wstring qTitle = QuoteCommandArgW(title);
+    const std::wstring vhdSpec = L"vhd=[" + fullVhdxPath.substr(0, 2) + L"]" + fullVhdxPath.substr(2);
+    const std::wstring qVhd = QuoteCommandArgW(vhdSpec);
+    if (qTitle.empty() || qVhd.empty()) return cmds;
+
+    cmds.push_back(L"/create " + loaderGuid + L" /d " + qTitle + L" /application osloader");
+    const std::wstring set = L"/set " + loaderGuid + L" ";
+    cmds.push_back(set + L"device " + qVhd);
+    cmds.push_back(set + L"osdevice " + qVhd);
+    cmds.push_back(set + L"systemroot \\Windows");
+    cmds.push_back(set + L"path " + (uefi ? L"\\Windows\\System32\\winload.efi" : L"\\Windows\\System32\\winload.exe"));
+    cmds.push_back(set + L"detecthal yes");
+    if (disregardIntegrity) {
+        cmds.push_back(set + L"nointegritychecks on");
+        cmds.push_back(set + L"testsigning on");
+        cmds.push_back(set + L"loadoptions DISABLE_INTEGRITY_CHECKS");
+        cmds.push_back(set + L"bootstatuspolicy IgnoreAllFailures");
+    }
+    cmds.push_back(L"/displayorder " + loaderGuid + L" /addlast");
+    if (bootOnce) cmds.push_back(L"/bootsequence " + loaderGuid);
+    return cmds;
+}
+
+// Builds bcdedit arguments for Legacy BIOS / CSM real-mode chainloading (Windows XP ntldr,
+// GRUB4DOS grldr.mbr, Linux VBR .bin, FreeDOS bootsector).
+inline std::vector<std::wstring> BuildLegacyChainloadArgs(const std::wstring& entryGuid,
+                                                          const std::wstring& title,
+                                                          const std::wstring& driveColon,
+                                                          const std::wstring& relativeSectorPath,
+                                                          bool isNtldr = false,
+                                                          bool bootOnce = false) {
+    std::vector<std::wstring> cmds;
+    if (!IsValidGuidW(entryGuid) || driveColon.size() != 2 || driveColon[1] != L':' || relativeSectorPath.empty())
+        return cmds;
+    std::wstring rel = relativeSectorPath;
+    if (rel.front() != L'\\') rel.insert(rel.begin(), L'\\');
+    const std::wstring qTitle = QuoteCommandArgW(title);
+    const std::wstring qPath  = QuoteCommandArgW(rel);
+    if (qTitle.empty() || qPath.empty()) return cmds;
+
+    const std::wstring appType = isNtldr ? L"ntldr" : L"bootsector";
+    cmds.push_back(L"/create " + entryGuid + L" /d " + qTitle + L" /application " + appType);
+    const std::wstring set = L"/set " + entryGuid + L" ";
+    cmds.push_back(set + L"device partition=" + driveColon);
+    cmds.push_back(set + L"path " + qPath);
+    cmds.push_back(L"/displayorder " + entryGuid + L" /addlast");
+    if (bootOnce) cmds.push_back(L"/bootsequence " + entryGuid);
+    return cmds;
+}
+
 } // namespace starboot

@@ -108,17 +108,14 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           cat <<EOF > /tmp/release-notes.md
-          ## StarBoot ${TAG} — Bulletproof Resilience Edition
+          ## StarBoot ${TAG} — Universal Boot & Resilient Recovery Edition
 
           ### Highlights
+          - **Universal Multi-OS & Multi-Format Boot Manager (\`Universal Boot\` tab)**: Auto-scans all disks & unmounted ESPs for Windows (Vista–11 & XP \`ntldr\`), Linux (**GRUB2**, **systemd-boot**, **shim**), **rEFInd**, **OpenCore**, **Clover**, **Ventoy**, **FreeBSD**, **UEFI Shell**, **MemTest86**, **Linux EFISTUB kernels** (custom \`loadoptions\`), standalone **VHD/VHDX**, auto-\`boot.sdi\` **WIM**, and Legacy BIOS **GRUB4DOS** / VBR chainloaders — with built-in PE/UEFI architecture & Authenticode inspector.
+          - **Disregard Integrity & Signature Checks Option**: Opt-in toggle + **1-Click Clone Unrestricted Windows Entry** applying \`nointegritychecks on\`, \`testsigning on\`, \`loadoptions DISABLE_INTEGRITY_CHECKS\`, \`bootstatuspolicy IgnoreAllFailures\`, optional \`recoveryenabled No\`, 1-shot \`bootsequence\` watchdog, and \`/ForceUnsigned\` offline DISM driver injection (preserving the stock Windows boot entry untouched).
           - **Non-Blocking Async Engine**: Job-Object worker threads with live log streaming, DISM/SFC progress bar, explicit Cancel, and non-hanging stdin for \`bootrec /rebuildbcd\`.
-          - **WinRE / Offline-Target Unified Recovery Bar**: All tabs target a verified offline Windows installation + auto-mounted/auto-unmounted FAT32 ESP (never accidentally targeting WinPE \`X:\\Windows\`).
-          - **Locale-Independent BCD Hive Reader (\`RegLoadAppKeyW\`)**: Reads offline BCD stores directly via binary element IDs with zero OS-language dependence.
-          - **SHA-256 Write-Ahead Rollback Journal**: Atomic pre-edit backups with tamper detection and 1-click verified rollback on startup.
-          - **BitLocker, Secure Boot & SMART Pre-Flight Guards**: 1-reboot BitLocker suspension, Secure Boot warnings, ESP free-space check, and SMART disk failure prediction before running repairs.
-          - **Deep Offline 0x7B & BSOD Diagnostics**: Boot-start storage driver auto-repair (\`Start=0\`), storage filter audit, missing Intel VMD/NVMe PCI scanner + INF injection, pending Windows Update rollback, offline SFC, RegBack/VSS hive restore, reversible third-party driver quarantine (\`WinVerifyTrust\`), and native zero-WinDbg \`MDMP\`/\`PAGEDU64\` crash dump parser.
-          - **4Kn + GPT CRC32 Mirror Repair & UEFI NVRAM Snapshot**: Validates Primary <-> Backup GPT headers/tables and backs up/restores UEFI \`BootOrder\` / \`Boot####\`.
-          - **Resilient Long-Path File Rescue & Upgraded DISM Imaging**: Async \`\\\\?\\\` copy engine with junction safety, Bad-Sector Rescue retry mode, SHA-256 verification, VSS Shadow Copy picker, multi-index WIM/ESD apply, FAT32 WIM split, ESD<->WIM convert, and 1-click WinRE injection.
+          - **Unified WinRE / Offline-Target Recovery Bar & Locale-Independent BCD Hive Reader (\`RegLoadAppKeyW\`)**.
+          - **SHA-256 Write-Ahead Rollback Journal**, **BitLocker 1-Boot Suspend**, **Secure Boot & SMART Health Guards**, **Deep Offline 0x7B / Driver Quarantine / Native \`MDMP\`+\`PAGEDU64\` BSOD Analyzer**, **4Kn GPT CRC32 Mirror Repair & UEFI NVRAM Snapshot**, and **Async \`\\\\?\\\` Bad-Sector File Rescue**.
           - **Zero External DLL Dependencies**: Verified x64 & x86 single-EXE binaries audited for stock Windows system DLLs only.
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then

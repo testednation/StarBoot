@@ -104,17 +104,17 @@ using std::max;
 static const int kHeaderH  = 94;
 static const int kNavTop   = 48;
 static const int kNavH     = 40;
-static const int kNavW     = 150;
+static const int kNavW     = 148;
 static const int kNavGap   = 6;
 static const int kRowH     = 30;
 static const int kBtnH     = 34;
 
-// 6 tabs: Start Here is tab 4 (shown first visually on left!)
+// 7 tabs: Start Here (4) and Universal Boot (6) lead the nav bar
 static const wchar_t* kTabNames[] = {
-    L"Boot Images", L"File Manager", L"Boot Fixer", L"Advanced Boot", L"Start Here", L"Diagnostics & BSOD"
+    L"Boot Images", L"File Manager", L"Boot Fixer", L"Advanced Boot", L"Start Here", L"Diagnostics & BSOD", L"Universal Boot"
 };
 static const int kNumTabs = sizeof(kTabNames) / sizeof(kTabNames[0]);
-static const int kTabVisualOrder[] = { 4, 0, 1, 2, 3, 5 };
+static const int kTabVisualOrder[] = { 4, 6, 0, 1, 2, 3, 5 };
 
 static HINSTANCE g_hInst = nullptr;
 static HWND g_hMain = nullptr;
@@ -304,11 +304,13 @@ static std::vector<std::wstring> FindBcdStores() {
     return stores;
 }
 
+static bool IsDisregardIntegrityChecked();
 #include "BootImages.inc"
 #include "OfflineDiagnostics.inc"
 #include "AdvancedBoot.inc"
 #include "FileManager.inc"
 #include "GuidedRecovery.inc"
+#include "UniversalBoot.inc"
 
 // ================= GLOBAL RECOVERY TARGET BAR =================
 static void PopulateGlobalTargetBar() {
@@ -800,11 +802,12 @@ static void CreateAllControls() {
     MkWnd(t, L"EDIT", L"", WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, L, y, W - 2 * L, 166, (HMENU)IDC_FIX_LOG, WS_EX_CLIENTEDGE);
     SendMessageW(GetDlgItem(g_hMain, IDC_FIX_LOG), WM_SETFONT, reinterpret_cast<WPARAM>(g_fMono), TRUE);
 
-    // Tabs 3, 1, 4, 5
+    // Tabs 3, 1, 4, 5, 6
     CreateAdvancedBootControls();
     CreateFileManagerControls();
     CreateGuidedRecovery();
     CreateDiagnosticsControls();
+    CreateUniversalBootControls();
 
     // Global Progress Bar & Cancel Button above Status Bar
     g_hProgress = CreateWindowExW(0, PROGRESS_CLASSW, nullptr, WS_CHILD | WS_VISIBLE | PBS_SMOOTH,
@@ -930,7 +933,8 @@ static void OnCommand(WPARAM wp, LPARAM /*lp*/) {
         return;
     }
     if (AdvancedBootCommand(id, code) || FileManagerCommand(id, code) ||
-        GuidedRecoveryCommand(id, code) || DiagnosticsCommand(id, code)) return;
+        GuidedRecoveryCommand(id, code) || DiagnosticsCommand(id, code) ||
+        UniversalBootCommand(id, code)) return;
 
     HWND logImg = GetDlgItem(g_hMain, IDC_IMG_LOG);
     HWND logFix = GetDlgItem(g_hMain, IDC_FIX_LOG);
@@ -938,7 +942,7 @@ static void OnCommand(WPARAM wp, LPARAM /*lp*/) {
 
     switch (id) {
     case IDC_NAV_BASE: case IDC_NAV_BASE + 1: case IDC_NAV_BASE + 2:
-    case IDC_NAV_BASE + 3: case IDC_NAV_BASE + 4: case IDC_NAV_BASE + 5:
+    case IDC_NAV_BASE + 3: case IDC_NAV_BASE + 4: case IDC_NAV_BASE + 5: case IDC_NAV_BASE + 6:
         if (code == BN_CLICKED) {
             SetActiveTab(id - IDC_NAV_BASE);
             if (id == IDC_NAV_BASE + 3 && SendMessageW(BootCtl(IDC_ADV_ACTION), CB_GETCOUNT, 0, 0) == 0)
@@ -1018,7 +1022,8 @@ static void OnCommand(WPARAM wp, LPARAM /*lp*/) {
 static void OnNotify(WPARAM /*wp*/, LPARAM lp) {
     auto* nm = reinterpret_cast<NMHDR*>(lp);
     if (AdvancedBootNotify(nm)) return;
-    if (nm->code == NM_CUSTOMDRAW && (nm->idFrom == IDC_IMG_LIST || nm->idFrom == IDC_FIX_LIST || nm->idFrom == IDC_DIAG_LIST)) {
+    if (nm->code == NM_CUSTOMDRAW && (nm->idFrom == IDC_IMG_LIST || nm->idFrom == IDC_FIX_LIST ||
+                                      nm->idFrom == IDC_DIAG_LIST || nm->idFrom == IDC_UB_LIST)) {
         SetWindowLongPtrW(g_hMain, DWLP_MSGRESULT, HandleListDraw(lp));
         return;
     }
@@ -1037,7 +1042,8 @@ static void OnSize(int w, int h) {
     LayoutGuidedRecovery(w);
     const int stretchIds[] = {
         IDC_IMG_LIST, IDC_IMG_LOG, IDC_FIX_LIST, IDC_FIX_LOG,
-        IDC_ADV_LIST, IDC_ADV_DETAILS, IDC_ADV_LOG, IDC_DIAG_LIST, IDC_DIAG_LOG
+        IDC_ADV_LIST, IDC_ADV_DETAILS, IDC_ADV_LOG,
+        IDC_DIAG_LIST, IDC_DIAG_LOG, IDC_UB_LIST, IDC_UB_LOG
     };
     for (int id : stretchIds) {
         HWND c = GetDlgItem(g_hMain, id);
@@ -1249,6 +1255,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int nShow) {
     Log(GetDlgItem(hWnd, IDC_IMG_LOG), L"StarBoot v%s (%s) ready. Async DISM imaging with /Verify, Split-WIM & WinRE injection.", STARBOOT_VERSION_WSTR, STARBOOT_ARCH_WSTR);
     Log(GetDlgItem(hWnd, IDC_FIX_LOG), L"StarBoot Boot Fixer ready. Select Target OS above and click Scan Target.");
     Log(GetDlgItem(hWnd, IDC_DIAG_LOG), L"Offline 0x7B, Driver Quarantine & Native BSOD Analyzer ready (zero WinDbg required).");
+    Log(GetDlgItem(hWnd, IDC_UB_LOG), L"Universal Boot ready: scan all partitions for Windows, Linux/GRUB/systemd-boot, rEFInd, OpenCore, Clover, Ventoy, EFISTUB kernels, VHDX, WIM & Legacy XP/GRUB4DOS.");
 
     if (shotTab >= 0 && shotTab < kNumTabs) SetActiveTab(shotTab);
     if (!shotPath.empty() || selfTest) {

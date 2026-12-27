@@ -1,10 +1,22 @@
-# StarBoot v2.0.0
+# StarBoot v2.1.0
 
-A **bulletproof, zero-dependency** Win32 C++17 GUI boot-image toolkit, WinRE/WinPE recovery suite, offline 0x7B & BSOD analyzer, safe BCD/UEFI/GPT editor, and long-path file rescue utility for Windows (x64 & x86).
+A **bulletproof, zero-dependency** Win32 C++17 GUI universal multi-OS boot manager, boot-image toolkit, WinRE/WinPE recovery suite, offline 0x7B & BSOD analyzer, safe BCD/UEFI/GPT editor, and long-path file rescue utility for Windows (x64 & x86).
 
-![StarBoot v2.0.0 Resilient Boot & Recovery Toolkit](screenshots/starboot.png)
+![StarBoot v2.1.0 Universal Boot & Recovery Toolkit](screenshots/starboot.png)
 
-## What's New in v2.0.0 ("Bulletproof Resilience Edition")
+## What's New in v2.1.0 ("Universal Boot & Unrestricted Loader Edition")
+
+- **Universal Multi-OS & Multi-Format Boot Manager (`Universal Boot` tab)**:
+  - **1-Click Universal Scanner**: Scans all disks & partitions (auto-mounting unlettered FAT32 ESPs safely) to discover Windows (Vista–11 + legacy XP/2003 `ntldr`), Linux (**GRUB2** for Ubuntu/Debian/Fedora/Arch/openSUSE/Kali/Manjaro, **systemd-boot**, **shim**), **rEFInd**, **OpenCore**, **Clover**, **Ventoy**, **FreeBSD**, **UEFI Shell**, **MemTest86**, **Linux EFISTUB kernels** (`vmlinuz`/`bzImage`), standalone **VHD/VHDX**, **WIM/WinPE**, and Legacy BIOS **GRUB4DOS** (`grldr.mbr`) / VBR chainloaders.
+  - **Built-In PE/UEFI Binary Inspector**: Verifies x64 / IA32 / ARM64 architecture, `EFI_APPLICATION` subsystem, and Authenticode certificate table presence before registering any `.efi` binary.
+  - **Direct Linux EFISTUB & Custom `.efi` Boot**: Register any `.efi` application or Linux EFISTUB kernel with custom kernel `loadoptions` (e.g., `root=UUID=... ro initrd=\EFI\Linux\initramfs.img`) + 1-shot UEFI `BootNext` watchdog.
+  - **Standalone VHD/VHDX & Auto-`boot.sdi` WIM Boot**: Creates native-boot VHD/VHDX and RAM-disk WIM entries from scratch with no template loader required.
+  - **Legacy BIOS / CSM Chainloader**: Registers real-mode `ntldr` (Windows XP/2003) and `bootsector` (`grldr.mbr` / Linux VBR / FreeDOS) entries cleanly.
+- **Disregard Integrity & Signature Checks Option**:
+  - Dedicated opt-in toggle (`Disregard Integrity & Sig Checks`) + **1-Click Clone Unrestricted Windows Entry** that clones your active Windows loader (preserving the stock entry untouched) with `nointegritychecks on`, `testsigning on`, `loadoptions DISABLE_INTEGRITY_CHECKS`, `bootstatuspolicy IgnoreAllFailures`, optional `recoveryenabled No` (skip WinRE loop), and 1-shot `bootsequence` watchdog.
+  - Automatically applies `/ForceUnsigned` when injecting unsigned storage/VMD/NVMe INF drivers into offline Windows via DISM.
+
+## Core Resilience Highlights (v2.0.0+)
 
 - **Non-Blocking Async Engine**: Job-Object worker threads (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) with live log streaming, DISM/SFC percentage progress bar, explicit **Cancel**, UTF-8/UTF-16/OEM auto-decoding, and non-hanging stdin for `bootrec /rebuildbcd`.
 - **Unified WinRE / Offline-Target Recovery Bar**: All tabs share a verified Target OS + auto-mounted/auto-unmounted FAT32 ESP (never accidentally runs `bcdboot X:\Windows` in WinRE).
@@ -13,10 +25,10 @@ A **bulletproof, zero-dependency** Win32 C++17 GUI boot-image toolkit, WinRE/Win
 - **BitLocker, Secure Boot & SMART Pre-Flight Guards**: Detects `-FVE-FS-` BitLocker volumes, offers **1-Boot BitLocker Protector Suspend**, checks UEFI Secure Boot state before `testsigning`/`nointegritychecks`, audits ESP free space (<15 MB warning), and queries disk SMART health before heavy repairs.
 - **Deep Offline 0x7B & BSOD Diagnostics (`Diagnostics & BSOD` tab)**:
   - Inspects offline `SYSTEM` hive for disabled boot-start storage drivers (`storahci`, `stornvme`, `iaStorV`, `iaStorVD`, `vmd`, `pciide`) with **1-Click Enable Start=0** + rollback journal.
-  - Audits DiskDrive/Volume/SCSI `UpperFilters`/`LowerFilters`, scans missing PCI storage/Intel VMD controllers (`SetupAPI`), injects storage INFs (`drvload` + `dism /Add-Driver`), reverts stuck `WinSxS\pending.xml` Windows Updates, runs offline SFC, and restores corrupt `SYSTEM` hives from `RegBack` or Volume Shadow Copies.
+  - Audits DiskDrive/Volume/SCSI `UpperFilters`/`LowerFilters`, scans missing PCI storage/Intel VMD controllers (`SetupAPI`), injects storage INFs (`drvload` + `dism /Add-Driver` with optional `/ForceUnsigned`), reverts stuck `WinSxS\pending.xml` Windows Updates, runs offline SFC, and restores corrupt `SYSTEM` hives from `RegBack` or Volume Shadow Copies.
   - **Reversible Offline Driver Quarantine**: Verifies driver signatures (`WinVerifyTrust`), blocks boot-critical storage/core drivers from accidental disabling, and journals original `Start` types for instant Restore from WinRE.
   - **Zero-Dependency Offline BSOD Crash Dump Parser**: Parses `MDMP` minidumps and `PAGEDU64`/`PAGEDUMP` kernel dumps directly in pure C++ (no WinDbg or internet required) with a 30+ Stop-Code advisor and faulting module resolution.
-- **4Kn + GPT CRC32 Mirror Repair & UEFI NVRAM Snapshot**: Validates Primary ↔ Backup GPT headers and partition entry tables (both 512B and 4096B 4Kn sectors), repairs damaged GPT mirrors with backup, snapshots/restores UEFI `BootOrder` & `Boot####` NVRAM variables, and supports one-shot `bootsequence` failsafe test boots.
+- **4Kn + GPT CRC32 Mirror Repair & UEFI NVRAM Snapshot**: Validates Primary ↔ Backup GPT headers and partition entry tables (both 512B and 4096B 4Kn sectors), repairs damaged GPT mirrors with backup, and snapshots/restores UEFI `BootOrder` & `Boot####` NVRAM variables.
 - **Resilient Long-Path File Rescue & Upgraded DISM Imaging**:
   - Async `\\?\` extended-length file copy engine with explicit junction/symlink safety, **Bad-Sector Rescue** retry mode for dying drives, optional **SHA-256 verification**, and a Volume / ESP / **Volume Shadow Copy (VSS)** quick-picker.
   - Multi-index WIM/ESD picker, `/CheckIntegrity /Verify` toggle, pre-flight free-space check, FAT32 3800 MB WIM splitting, ESD ↔ WIM conversion, and **1-Click Inject StarBoot into WinRE (`winre.wim`)**.
@@ -24,12 +36,12 @@ A **bulletproof, zero-dependency** Win32 C++17 GUI boot-image toolkit, WinRE/Win
 
 ## Download
 
-Get the latest compiled x64 & x86 binaries, portable ZIPs, Inno Setup installers, and `SHA256SUMS.txt` on the **[GitHub Releases page](https://github.com/testednation/StarBoot/releases/tag/v2.0.0)**:
+Get the latest compiled x64 & x86 binaries, portable ZIPs, Inno Setup installers, and `SHA256SUMS.txt` on the **[GitHub Releases page](https://github.com/testednation/StarBoot/releases/tag/v2.1.0)**:
 
-- `StarBoot-v2.0.0-x64.exe` (Standalone 64-bit EXE, zero dependencies)
-- `StarBoot-v2.0.0-x86.exe` (Standalone 32-bit EXE, zero dependencies)
-- `StarBoot-v2.0.0-portable-x64.zip` / `StarBoot-v2.0.0-portable-x86.zip`
-- `StarBoot-v2.0.0-setup-x64.exe` / `StarBoot-v2.0.0-setup-x86.exe` (Inno Setup installers)
+- `StarBoot-v2.1.0-x64.exe` (Standalone 64-bit EXE, zero dependencies)
+- `StarBoot-v2.1.0-x86.exe` (Standalone 32-bit EXE, zero dependencies)
+- `StarBoot-v2.1.0-portable-x64.zip` / `StarBoot-v2.1.0-portable-x86.zip`
+- `StarBoot-v2.1.0-setup-x64.exe` / `StarBoot-v2.1.0-setup-x86.exe` (Inno Setup installers)
 - `SHA256SUMS.txt`
 
 ## Build & Verify

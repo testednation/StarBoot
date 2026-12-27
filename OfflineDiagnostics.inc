@@ -351,11 +351,13 @@ static void InjectStorageInfDriver() {
                 ScanSystemSnapshot();
                 Log(log, L"Driver loaded into WinRE! Rescanned disks/volumes (%zu volumes now visible).", g_sys.volumes.size());
                 if (!g_selectedWindowsDir.empty() &&
-                    MessageBoxW(g_hMain, (L"Also install this verified storage driver into offline Windows at " + g_selectedWindowsDir + L"?").c_str(),
+                    MessageBoxW(g_hMain, (L"Also install this storage driver into offline Windows at " + g_selectedWindowsDir + L"?").c_str(),
                                 L"Inject Offline Driver", MB_YESNO | MB_ICONQUESTION) == IDYES) {
                     std::wstring imgRoot = g_selectedWindowsDir.substr(0, 3);
+                    const bool forceUns = IsDisregardIntegrityChecked();
                     RunCommandAsync(log, L"dism.exe /English /Image:" + starboot::QuoteCommandArgW(imgRoot) +
-                                         L" /Add-Driver /Driver:" + starboot::QuoteCommandArgW(infStr), L"DISM-DRV");
+                                         L" /Add-Driver /Driver:" + starboot::QuoteCommandArgW(infStr) +
+                                         (forceUns ? L" /ForceUnsigned" : L""), L"DISM-DRV");
                 }
             }
         });
@@ -364,10 +366,14 @@ static void InjectStorageInfDriver() {
         wchar_t curWin[MAX_PATH] = {};
         GetWindowsDirectoryW(curWin, MAX_PATH);
         const bool isOnline = _wcsicmp(curWin, g_selectedWindowsDir.c_str()) == 0;
+        const bool forceUns = IsDisregardIntegrityChecked();
         std::wstring cmd = isOnline
             ? L"pnputil.exe /add-driver " + quotedInf + L" /install"
-            : L"dism.exe /English /Image:" + starboot::QuoteCommandArgW(imgRoot) + L" /Add-Driver /Driver:" + quotedInf;
-        Log(log, L"Installing storage INF into %s: %s", isOnline ? L"online Windows" : g_selectedWindowsDir.c_str(), infPath);
+            : L"dism.exe /English /Image:" + starboot::QuoteCommandArgW(imgRoot) + L" /Add-Driver /Driver:" + quotedInf +
+              (forceUns ? L" /ForceUnsigned" : L"");
+        Log(log, L"Installing storage INF into %s%s: %s",
+            isOnline ? L"online Windows" : g_selectedWindowsDir.c_str(),
+            (!isOnline && forceUns) ? L" (/ForceUnsigned)" : L"", infPath);
         RunCommandAsync(log, cmd, L"ADD-DRIVER");
     }
 }

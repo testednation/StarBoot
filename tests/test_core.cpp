@@ -250,6 +250,70 @@ static void TestWriteAheadJournal() {
           "Tampered journal record detected by SHA-256");
 }
 
+static void TestPeInspectorAndUniversalBoot() {
+    // 1. Synthetic PE32+ x64 UEFI Application (subsystem 10) with Authenticode security dir
+    std::vector<uint8_t> efi(512, 0);
+    efi[0] = 'M'; efi[1] = 'Z';
+    WriteLe32(efi.data() + 0x3C, 0x80);
+    std::memcpy(efi.data() + 0x80, "PE\0\0", 4);
+    // COFF: machine = 0x8664, SizeOfOptionalHeader = 240
+    efi[0x84] = 0x64; efi[0x85] = 0x86;
+    efi[0x84 + 16] = 240; efi[0x84 + 17] = 0;
+    // Optional Header PE32+ (0x020B), Subsystem = 10 (EFI_APPLICATION) at +68
+    uint8_t* opt = efi.data() + 0x84 + 20;
+    opt[0] = 0x0B; opt[1] = 0x02;
+    opt[68] = 10; opt[69] = 0;
+    // DataDirectory[4] (Certificate Table) at opt + 112 + 32 = opt + 144
+    WriteLe32(opt + 144, 0x1000);
+    WriteLe32(opt + 148, 0x0800);
+
+    auto pe = InspectPeBytes(efi.data(), efi.size());
+    CHECK(pe.validPe && pe.isPe64 && pe.isEfiApp, "Synthetic x64 UEFI PE32+ parsed cleanly");
+    CHECK(pe.archName == L"x64" && pe.hasAuthenticodeTable, "x64 arch & Authenticode table detected");
+
+    // Unsigned ARM64 EFI app (zero security directory)
+    efi[0x84] = 0x64; efi[0x85] = 0xAA;
+    WriteLe32(opt + 144, 0); WriteLe32(opt + 148, 0);
+    auto peArm = InspectPeBytes(efi.data(), efi.size());
+    CHECK(peArm.validPe && peArm.archName == L"ARM64" && !peArm.hasAuthenticodeTable, "Unsigned ARM64 EFI detected");
+
+    // 2. Bootloader identification
+    CHECK(IdentifyEfiBootloader(L"S:\\EFI\\ubuntu\\grubx64.efi") == L"Ubuntu Linux (GRUB2)", "Identify Ubuntu GRUB2");
+    CHECK(IdentifyEfiBootloader(L"S:\\EFI\\systemd\\systemd-bootx64.efi") == L"Linux (systemd-boot)", "Identify systemd-boot");
+    CHECK(IdentifyEfiBootloader(L"S:\\EFI\\OC\\OpenCore.efi") == L"OpenCore Bootloader", "Identify OpenCore");
+    CHECK(IdentifyEfiBootloader(L"S:\\EFI\\refind\\refind_x64.efi") == L"rEFInd Boot Manager", "Identify rEFInd");
+    CHECK(IdentifyEfiBootloader(L"S:\\EFI\\Linux\\vmlinuz-linux.efi") == L"Linux EFISTUB Kernel", "Identify EFISTUB kernel");
+    CHECK(IdentifyEfiBootloader(L"S:\\EFI\\ventoy\\ventoyx64.efi") == L"Ventoy Multi-ISO Loader", "Identify Ventoy");
+
+    // 3. Unrestricted (Disregard Integrity/Signature Checks) BCD builder
+    const std::wstring g = L"{11111111-2222-3333-4444-555555555555}";
+    UnrestrictedBootOptions uopt;
+    uopt.disableRecoveryLoop = true;
+    uopt.oneShotWatchdog = true;
+    auto ucmds = BuildUnrestrictedBcdArgs(g, uopt);
+    CHECK(ucmds.size() == 7, "Unrestricted BCD builder produces 7 commands");
+    CHECK(ucmds[0].find(L"nointegritychecks on") != std::wstring::npos, "Includes nointegritychecks on");
+    CHECK(ucmds[1].find(L"testsigning on") != std::wstring::npos, "Includes testsigning on");
+    CHECK(ucmds[2].find(L"DISABLE_INTEGRITY_CHECKS") != std::wstring::npos, "Includes DISABLE_INTEGRITY_CHECKS");
+    CHECK(ucmds[3].find(L"IgnoreAllFailures") != std::wstring::npos, "Includes IgnoreAllFailures");
+    CHECK(ucmds[6].find(L"/bootsequence") != std::wstring::npos, "Includes 1-shot bootsequence watchdog");
+
+    // 4. Universal EFI + Linux EFISTUB command builder
+    auto ecmds = BuildUniversalEfiArgs(g, L"S:", L"\\EFI\\Linux\\vmlinuz.efi", L"root=UUID=1234 ro initrd=\\initramfs.img", true);
+    CHECK(ecmds.size() == 5, "Universal EFI EFISTUB builder emits 5 commands");
+    CHECK(ecmds[2].find(L"loadoptions") != std::wstring::npos, "EFISTUB kernel loadoptions quoted");
+    CHECK(ecmds[4].find(L"{fwbootmgr} bootsequence") != std::wstring::npos, "UEFI BootNext bootsequence emitted");
+
+    // 5. Standalone VHDX & Legacy BIOS chainloader builders
+    auto vcmds = BuildStandaloneVhdxArgs(g, L"Windows 11 VHDX", L"D:\\VMs\\Win11.vhdx", true, true, false);
+    CHECK(vcmds.size() == 11, "Standalone unrestricted VHDX emits 11 commands");
+    CHECK(vcmds[1].find(L"vhd=[D:]\\VMs\\Win11.vhdx") != std::wstring::npos, "VHDX device syntax valid");
+
+    auto lcmds = BuildLegacyChainloadArgs(g, L"GRUB4DOS / ISO Loader", L"C:", L"\\grldr.mbr", false, true);
+    CHECK(lcmds.size() == 5, "Legacy bootsector chainloader emits 5 commands");
+    CHECK(lcmds[0].find(L"/application bootsector") != std::wstring::npos, "Uses /application bootsector");
+}
+
 int main() {
     std::printf("StarBoot v%s Core Resilience Unit Tests\n", STARBOOT_VERSION_STR);
     TestSha256();
@@ -260,6 +324,7 @@ int main() {
     TestCrashDumpParser();
     TestBcdDecodersAndLocalizedParser();
     TestWriteAheadJournal();
+    TestPeInspectorAndUniversalBoot();
     std::printf("Results: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
